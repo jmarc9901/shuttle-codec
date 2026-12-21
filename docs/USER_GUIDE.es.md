@@ -4,7 +4,8 @@
 
 Shuttle Codec convierte vídeo, audio e imágenes con FFmpeg sin escribir ni un
 comando. FFmpeg va incluido dentro de la aplicación, así que no hay nada más que
-instalar.
+instalar. También incluye una CLI completa para automatizar; consulta la
+[referencia de la CLI](CLI.es.md).
 
 ---
 
@@ -48,23 +49,27 @@ instalar.
 ### Modo simple (por defecto)
 
 Elige un **preset** y pulsa **Iniciar conversión**. Los presets están ajustados
-por destino: YouTube 1080p/4K, WhatsApp, Telegram, Discord, GIF para Twitter,
-máxima calidad y tamaño pequeño.
+por destino: YouTube 1080p/4K, **TikTok**, WhatsApp, Telegram, Discord, GIF para
+Twitter, **web 720p**, máxima calidad y tamaño pequeño.
 
 ### Modo experto
 
 Pulsa **⚙ Mostrar opciones avanzadas** para tener control total:
 
-- **🎬 Video** — formato de salida (MP4 H.264/H.265, MKV, AVI, MOV, WebM VP9,
-  GIF), preset del codificador, calidad (CRF), resolución, FPS, conservar el
-  audio original, aceleración por hardware, **tamaño objetivo** y **extraer
-  solo el audio**.
-- **🎵 Audio** — archivos solo-audio (MP3, AAC, WAV, FLAC, OGG, M4A, WMA) y el
-  formato que usa *Extraer solo el audio*.
+- **🎬 Video** — formato de salida (MP4 H.264/H.265/**AV1**, MKV H.264/H.265,
+  AVI, MOV H.264/**ProRes**, WebM VP9/**AV1**, GIF), preset del codificador,
+  calidad (CRF), resolución, FPS, conservar el audio original, **codec/bitrate de
+  audio**, aceleración por hardware y **decodificación por hardware**, **tamaño
+  objetivo**, **extraer solo el audio**, **faststart**, **limpiar metadatos**,
+  **normalizar volumen** y **copiar vídeo** (remux).
+- **🎵 Audio** — archivos solo-audio (MP3, AAC, WAV, FLAC, OGG, M4A, WMA, **Opus**,
+  **ALAC**, **AIFF**, **AC3**) y el formato que usa *Extraer solo el audio*;
+  frecuencia de muestreo, mono/estereo y normalización de volumen.
 - **🖼 Imagen** — formato de salida (PNG, JPG, WebP, BMP, TIFF), calidad,
   resolución y **exportar un fotograma** de un vídeo.
 - **✂ Recorte** — corta un fragmento por tiempo de inicio y fin.
-- **📦 Lista de lote** — encola varios archivos y conviértelos uno tras otro.
+- **📦 Lista de lote** — encola varios archivos, elige una **carpeta de salida** y
+  conviértelos uno tras otro. Nunca se sobrescribe un archivo existente.
 
 ## 3. Flujos habituales
 
@@ -98,8 +103,29 @@ convierte. La conversión por lotes de imágenes funciona igual.
 
 ### Extraer el audio de un vídeo
 
-Marca **Extraer solo el audio** en el grupo Video, elige MP3/AAC/FLAC/… en el
-grupo Audio y convierte. La pista de vídeo se descarta (`-vn`).
+Marca **Extraer solo el audio** en el grupo Video, elige MP3/AAC/Opus/FLAC/… en
+el grupo Audio y convierte. La pista de vídeo se descarta (`-vn`). También puedes
+elegir frecuencia de muestreo, mono/estereo y normalización de volumen.
+
+### Publicar para web (YouTube, redes, una web)
+
+Usa un preset (activan `+faststart` en MP4) o, en modo experto, deja marcado
+**Faststart**. El índice pasa al inicio del archivo para que reproductores y
+navegadores empiecen antes de terminar la descarga.
+
+Para una subida limpia y consistente:
+
+1. Deja **Faststart** activado.
+2. Marca **Limpiar metadatos** para quitar etiquetas, datos GPS y capítulos.
+3. Marca **Normalizar volumen** si el audio viene de fuentes distintas; aplica
+   normalización EBU R128 (`-16 LUFS`).
+
+### Cambiar el contenedor sin recodificar
+
+En modo experto marca **Copiar vídeo**. La pista de vídeo se remuxea sin tocar
+(instantáneo, sin pérdida); solo se reescribe el contenedor y, si hace falta, el
+audio. Es ideal para MKV → MP4, MOV → MP4 o para extraer una pista para otra
+herramienta.
 
 ### Convertir una carpeta entera
 
@@ -107,6 +133,12 @@ Añade archivos a la **Lista de lote** con ➕, quita los que no quieras con ➖
 la tecla `Supr`), y pulsa **Iniciar conversión**. Todos los elementos usan los
 ajustes actuales, y la cola se recuerda para la próxima sesión (los archivos que
 ya no existen se ignoran).
+
+Usa la fila de **carpeta de salida** para mandar todos los resultados a un mismo
+directorio. Los nombres generados no colisionan (`clip_shuttle.mp4`,
+`clip_shuttle_1.mp4`, ...), así que un lote nunca sobrescribe un archivo
+existente. Tras una conversión individual o un lote correcto, **Abrir carpeta de
+salida** lleva directamente al resultado.
 
 Marca **Apagar el equipo al terminar** para apagar el PC al acabar un lote
 largo. Se muestra una cuenta atrás de 60 segundos que puedes cancelar.
@@ -123,10 +155,12 @@ culpa de un driver.
 
 ## 5. Saber qué vas a obtener
 
-El panel de información muestra siempre la entrada (códec, resolución, tamaño,
-duración) y una estimación del tamaño de salida (`📏 ≈ 32 MB`). La estimación es
-una aproximación calibrada con H.264 CRF 23; muestra `—` cuando no se puede
-calcular (GIF, duración desconocida, bitrate de audio «auto»).
+El panel de información muestra siempre la entrada (códec, resolución, FPS,
+formato de audio, tamaño, duración) y una estimación del tamaño de salida
+(`📏 ≈ 32 MB`). Junto a él aparece una miniatura del vídeo cargado como
+confirmación visual. La estimación es una aproximación calibrada con H.264 CRF
+23; muestra `—` cuando no se puede calcular (GIF, duración desconocida, bitrate
+de audio «auto»).
 
 Durante la conversión tienes barra de progreso, tiempo restante y velocidad de
 codificación. El panel **Registro** guarda todo, incluido el comando exacto de
@@ -147,9 +181,10 @@ Usa el selector de idioma de la cabecera para cambiar entre **Español** e
 **English**; el cambio es inmediato y se recuerda.
 
 Shuttle Codec recuerda el tamaño y la posición de la ventana, el modo, los
-últimos ajustes y la cola de lote. Esa información vive en el almacén de ajustes
-de Qt de la aplicación (`HKCU\Software\ShuttleCodec` en Windows y el archivo de
-configuración de Qt para `ShuttleCodec` en macOS/Linux).
+últimos ajustes, la carpeta de salida del lote y la cola de lote. Esa
+información vive en el almacén de ajustes de Qt de la aplicación
+(`HKCU\Software\ShuttleCodec` en Windows y el archivo de configuración de Qt
+para `ShuttleCodec` en macOS/Linux).
 
 ## 8. Reportar un problema
 
@@ -158,6 +193,21 @@ rellena con tu versión, sistema operativo, versiones de Python/Qt/FFmpeg y las
 últimas líneas del registro. Describe lo que ha pasado y envíala. Si el navegador
 no se puede abrir, ese mismo texto se copia al portapapeles.
 
-## 9. Solución de problemas
+## 9. Línea de comandos
+
+Cualquier conversión puede ejecutarse sin la GUI. Tras `pip install -e .`:
+
+```bash
+shuttle-codec convert clip.mp4 --preset youtube_1080p
+shuttle-codec convert clip.mov --format av1 --resolution 1080p -o clip-av1.mp4
+shuttle-codec probe clip.mp4 --json
+shuttle-codec doctor
+```
+
+La CLI usa los mismos presets, formatos y motor que la ventana y no necesita
+pantalla. Consulta la [referencia de la CLI](CLI.es.md) para todas las opciones,
+códigos de salida y recetas de automatización.
+
+## 10. Solución de problemas
 
 Consulta [TROUBLESHOOTING.es.md](TROUBLESHOOTING.es.md).

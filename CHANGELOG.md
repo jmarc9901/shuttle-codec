@@ -5,7 +5,72 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v2.0.0 (2026-12-21)
+
+### Added
+- **Headless CLI** (`src/cli.py`, `shuttle-codec` entry point): `convert`
+  (one or many inputs, presets, aliases, dry-run, parallel jobs), `probe
+  --json`, `formats`, `presets`, `doctor`, `--version` and `--lang en|es`.
+  The module imports no PyQt5, so it works on servers and CI runners without a
+  display; running it with no arguments still opens the GUI.
+- **AV1 output** via SVT-AV1 in MP4 and WebM, including `av1_nvenc`,
+  `av1_amf` and `av1_qsv` hardware encoders with automatic software fallback.
+- **Apple ProRes 422 HQ** (`prores_ks`) in MOV, with the QuickTime `apl0`
+  vendor tag and 10-bit 4:2:2 pixel format.
+- **New audio formats**: Opus, ALAC, AIFF and AC3. **MKV (H.265)** was added as
+  a video container.
+- **Faststart**: `-movflags +faststart` for MP4/MOV, enabled by default for MP4
+  presets and exposed as a GUI checkbox and `--faststart`.
+- **Privacy**: `--strip-metadata` / checkbox maps to `-map_metadata -1` in
+  video, audio, extraction and image modes.
+- **Loudness normalization**: `-af loudnorm=I=-16:TP=-1.5:LRA=11` (EBU R128)
+  for video and audio outputs; it forces an audio re-encode when needed.
+- **Stream copy**: `--copy-video` remuxes the video track without re-encoding.
+- **Hardware decoding**: `--hw-decode` adds `-hwaccel auto` before the input.
+- **Audio controls**: codec, bitrate, sample rate and channel count for video,
+  audio-only and extraction modes, in the GUI and CLI.
+- **Live thumbnail** of the loaded media in the info panel, decoded from an
+  FFmpeg image pipe (no temporary files).
+- **Batch output folder** with collision-free generated names, plus an **Open
+  output folder** button after single and batch conversions.
+- **New presets**: `tiktok` and `web_720p` (10 presets total).
+
+### Changed
+- **Progress pipeline**: conversions now use FFmpeg `-progress pipe:1` on
+  stdout with a dedicated reader thread; the stderr `time=` parser remains as a
+  fallback. Percentages are monotonic, capped at 99 % until success, and ETA
+  updates are throttled.
+- **Error reporting**: `FFmpegHandler.last_error` keeps the last 12 stderr
+  lines; the GUI and CLI show the final four instead of a generic failure.
+- **Output estimates**: added bits-per-pixel models for AV1 and ProRes, source
+  size for stream-copied video, and ProRes is no longer CRF-scaled.
+- **File summaries** now include FPS, audio sample rate and channel layout.
+- **Preset commands** enable faststart for MP4 outputs.
+- **Version** bumped to 2.0.0 across the package, installer fallback and docs.
+
+### Fixed
+- **Unreadable completion dialog** on light system themes (dark application
+  palette).
+- **AMF quality was ignored**; `-rc cqp -qp_i/-qp_p` now applies the CRF value.
+- **CPU fallback commands** are rewritten in place, so no option lands after
+  the output path.
+
+### Tests
+- Added `tests/test_cli.py` (parsing, dry-run, JSON commands and real FFmpeg
+  runs), `tests/test_engine_features.py` (new codecs, command flags, progress,
+  thumbnails) and `unique_output_path` coverage.
+- Extended the headless GUI smoke tests for the new controls, output folder,
+  thumbnail, persistence and open-output-folder flows.
+- Full suite: **338 tests** (+ 642 subtests), with `ruff` and `mypy --strict`
+  clean.
+
+### Documentation
+- New [CLI reference](docs/CLI.md) ([es](docs/CLI.es.md)) and
+  [market analysis](docs/MARKET_ANALYSIS.md).
+- Updated READMEs, user guides, troubleshooting/FAQ, architecture and release
+  docs for v2.0.0.
+- Refreshed `screenshot.png` and `docs/demo.gif` from the real v2 window via
+  `create_demo.py`.
 
 ## v1.3.1 (2026-09-13)
 

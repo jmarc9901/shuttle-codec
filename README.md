@@ -34,11 +34,17 @@
   <a href="README.es.md">🇪🇸 Español</a>
 </p>
 
-> Drag & drop any video, audio or image file to convert. Batch processing, NVENC/AMF/QSV hardware acceleration (with automatic CPU fallback), video trimming, GIF conversion, image and single-frame export, target-size compression, audio extraction and expert mode. Catppuccin Mocha dark theme. Responsive interface adapts to any screen size.
+> Drag & drop any video, audio or image file to convert. Batch processing, NVENC/AMF/QSV hardware acceleration (with automatic CPU fallback), AV1/ProRes/Opus output, video trimming, GIF conversion, image and single-frame export, target-size compression, audio extraction, web-ready faststart, loudness normalization, metadata stripping and a **full headless CLI**. Catppuccin Mocha dark theme. Responsive interface adapts to any screen size.
 
 ---
 
 ## Screenshots
+
+<p align="center">
+  <img src="screenshot.png" alt="Shuttle Codec main window" width="800"/>
+  <br/>
+  <em>Simple mode with live preview, file info, presets and output estimate</em>
+</p>
 
 <p align="center">
   <img src="docs/demo.gif" alt="Shuttle Codec demo" width="800"/>
@@ -55,29 +61,38 @@
 - **Drag & Drop**: Supports multiple files at once
 - **Keyboard Shortcuts**: Ctrl+O (open), Ctrl+E (convert), Ctrl+Q (quit), Delete (remove)
 - **Auto-detection**: Analyzes codec and resolution on file load, suggests optimal settings
-- **Info Panel**: Codecs, resolution, size, and duration always visible
+- **Live Preview**: A thumbnail of the loaded video appears in the info panel
+- **Info Panel**: Codecs, resolution, FPS, audio layout, size, and duration always visible
 - **Responsive**: Adapts to any window size with automatic scrolling
 - **🌐 Internationalization**: Spanish and English UI, switchable from the header
 
 ### Powerful
-- **Video Conversion**: MP4 (H.264/H.265), MKV, AVI, MOV, WebM, **GIF**
-- **Audio Conversion**: MP3, AAC, WAV, FLAC, OGG, M4A, WMA (audio-only inputs)
-- **Extract Audio**: Pull the audio track out of any video (MP3, AAC, FLAC, …)
+- **Video Conversion**: MP4 (H.264/H.265/**AV1**), MKV (H.264/H.265), AVI, MOV (H.264/**ProRes**), WebM (VP9/**AV1**), **GIF**
+- **Audio Conversion**: MP3, AAC, WAV, FLAC, OGG, M4A, WMA, **Opus**, **ALAC**, **AIFF**, **AC3**
+- **Extract Audio**: Pull the audio track out of any video (MP3, AAC, Opus, FLAC, …)
 - **Image Conversion**: PNG, JPG, WebP, BMP, TIFF with quality and Lanczos resizing
 - **Frame Export**: Save a single frame of a video as an image at any timestamp
 - **Target Size**: "Compress this to 25 MB" — the bitrate is computed for you
-- **Batch Processing**: Convert multiple files with the same settings; the queue survives restarts
+- **Batch Processing**: Convert multiple files with the same settings; choose an output folder and never overwrite a file (unique names are generated automatically)
+- **Headless CLI**: Script every conversion, probe files as JSON, list formats/presets and diagnose the environment — no Qt or display required
+- **Web-Ready MP4**: `+faststart` moves the index to the front so browsers can start playing before the download finishes
+- **Privacy Controls**: Strip container metadata and chapters with one checkbox
+- **Audio Normalization**: EBU R128 loudness normalization (`-16 LUFS`) for consistent volume
+- **Stream Copy**: Remux the video track without re-encoding for instant, lossless container changes
 - **GIF Conversion**: Optimized GIFs with palette optimization (palettegen + paletteuse)
 - **Video Trimming**: Select start and end points to cut specific segments
-- **Hardware Acceleration**: Auto-detects NVENC (NVIDIA), AMF (AMD), or QSV (Intel), and **retries on the CPU automatically** if the GPU encoder fails at runtime
+- **Hardware Acceleration**: Auto-detects NVENC (NVIDIA), AMF (AMD), or QSV (Intel), supports **AV1 hardware encoding** where available, and **retries on the CPU automatically** if the GPU encoder fails at runtime
+- **Hardware Decoding**: Optional GPU decoding for supported codecs
 - **Shut Down When Done**: Unattended batch jobs, with a cancellable 60-second countdown
-- **Fine Control**: CRF, encoding preset, resolution, FPS, audio codec, and more
+- **Fine Control**: CRF, encoding preset, resolution, FPS, audio codec/bitrate, sample rate, channels, and more
 
 ### Informative
 - **ETA & Speed**: Estimated time remaining and speed during conversion
-- **File Info**: Codecs, resolution, bitrate, duration on load
+- **File Info**: Codecs, resolution, FPS, audio layout, bitrate, duration on load
 - **Size Estimate**: Live `≈ MB` forecast that follows your settings
-- **Persistence**: Remembers window size/position, language, last settings and the batch queue
+- **Actionable Errors**: The last FFmpeg lines are shown when a conversion fails, not a generic message
+- **Open Output Folder**: Jump straight to the result after a single file or a batch
+- **Persistence**: Remembers window size/position, language, last settings, output folder and the batch queue
 - **Detailed Log**: Complete record of all operations, including the exact FFmpeg command
 - **One-Click Bug Report**: 🐞 button opens a GitHub issue pre-filled with diagnostics
 
@@ -106,9 +121,25 @@ pip install -r requirements.txt
 # Download FFmpeg (first time only)
 python download_ffmpeg.py
 
-# Run
+# Run the GUI
 python -m src.main
+
+# Or use the headless CLI (no Qt/display needed)
+python -m src.cli --version
+python -m src.cli convert clip.mp4 --preset youtube_1080p
+python -m src.cli probe clip.mp4 --json
 ```
+
+After `pip install -e .`, the same commands are available as `shuttle-codec`:
+
+```bash
+shuttle-codec convert clip.mp4 --format av1 --resolution 1080p -d out/
+shuttle-codec convert *.mov --preset web_720p -j 4
+shuttle-codec formats
+shuttle-codec doctor
+```
+
+See the [CLI reference](docs/CLI.md) for every option.
 
 ### Build Executable
 
@@ -123,7 +154,7 @@ The executable will be at `dist/shuttle-codec.exe`.
 A Windows installer can be built with [Inno Setup](https://jrsoftware.org/isinfo.php):
 
 ```bash
-iscc installer/shuttle-codec.iss /DMyAppVersion=1.3.1
+iscc installer/shuttle-codec.iss /DMyAppVersion=2.0.0
 ```
 
 ---
@@ -133,8 +164,10 @@ iscc installer/shuttle-codec.iss /DMyAppVersion=1.3.1
 | Document | Contents |
 |----------|----------|
 | [User guide](docs/USER_GUIDE.md) ([es](docs/USER_GUIDE.es.md)) | Every feature, step by step |
+| [CLI reference](docs/CLI.md) ([es](docs/CLI.es.md)) | Headless conversions, JSON output, automation recipes |
 | [Troubleshooting & FAQ](docs/TROUBLESHOOTING.md) ([es](docs/TROUBLESHOOTING.es.md)) | Common problems, supported formats, privacy |
 | [Architecture](docs/ARCHITECTURE.md) | Module map, threading model, invariants, how to extend |
+| [Market analysis](docs/MARKET_ANALYSIS.md) | Competitive landscape and product roadmap (Spanish) |
 | [Releasing](docs/RELEASING.md) | Release process, code signing, FFmpeg pinning |
 | [Third-party notices](THIRD_PARTY_NOTICES.md) | Bundled FFmpeg/Qt licenses and what a release must ship |
 | [CHANGELOG](CHANGELOG.md) | Version history |
@@ -147,6 +180,7 @@ iscc installer/shuttle-codec.iss /DMyAppVersion=1.3.1
 |-------|-----------|
 | Language | Python 3.10+ |
 | GUI | PyQt5 |
+| CLI | argparse (Qt-free, scriptable) |
 | Video Engine | FFmpeg (bundled) |
 | Packaging | PyInstaller |
 | Theme | Catppuccin Mocha |
@@ -154,63 +188,67 @@ iscc installer/shuttle-codec.iss /DMyAppVersion=1.3.1
 
 ---
 
-## What's new in v1.3.1
+## What's new in v2.0.0
 
-> v1.3.1 is a packaging patch: it ships the Linux **AppImage** — earlier builds
-> failed to produce one — and fixes the release pipeline. The application is
-> unchanged from v1.3.0, and the list below is the current, complete feature set.
+> v2.0.0 is the **competitive edition**: the same one-click GUI, now with a
+> complete headless CLI, modern codecs, web/streaming and privacy controls, a
+> more robust engine pipeline and a much deeper test suite.
 
 ### ✨ Added
-- **Image conversion**: PNG, JPG, WebP, BMP and TIFF output with a quality
-  slider and Lanczos resizing — the file filter no longer promises images the
-  app could not handle.
-- **Frame export**: save a single frame of a video as an image at any timestamp
-  (seeks before `-i`, so it is instant even in long files).
-- **Target size**: ask for a size in MB and the video bitrate is computed for
-  you (single-pass rate control); the output-size estimate updates live.
-- **Extract audio only**: keep just the audio track of a video, in any supported
-  audio format.
-- **Automatic CPU fallback**: if a GPU encoder fails at runtime (old driver, GPU
-  busy, session limit) the job is retried in software instead of failing.
-- **Batch queue persistence** and **shut down when finished** with a cancellable
-  60-second countdown.
-- **One-click bug report**: pre-filled GitHub issue with version, OS, Python/Qt/
-  FFmpeg versions and the log tail (nothing is ever sent automatically).
-- **Predicted output size** (`📏 ≈ MB`) in the info panel.
+- **Headless CLI** (`shuttle-codec` or `python -m src.cli`): convert one or many
+  files, `--preset`, `--format`, `--dry-run`, parallel batches with `-j`,
+  `probe --json`, `formats`, `presets`, `doctor` and `--lang en|es`. It imports
+  no Qt, so it runs on servers and CI runners without a display.
+- **AV1 output**: MP4 and WebM via SVT-AV1, with AV1 hardware encoding
+  (NVENC/AMF/QSV) when available and automatic CPU fallback.
+- **Apple ProRes 422 HQ** in MOV for editing and mastering workflows.
+- **New audio formats**: Opus, ALAC, AIFF and AC3, plus **MKV (H.265)**.
+- **Web-ready MP4/MOV**: `+faststart` is on by default for MP4 presets and
+  available as a checkbox and CLI flag.
+- **Privacy controls**: optional metadata/chapter stripping
+  (`-map_metadata -1`) in every media mode.
+- **Loudness normalization**: EBU R128 `-16 LUFS` for video and audio outputs.
+- **Stream copy**: remux the video track without re-encoding; audio copy stays
+  container-aware.
+- **Hardware decoding**: optional `-hwaccel auto` for supported codecs.
+- **Audio controls**: codec, bitrate, sample rate and mono/stereo for video,
+  audio-only and extraction modes.
+- **Live thumbnail** of the loaded video in the info panel.
+- **Batch output folder** with collision-free names and an **Open output
+  folder** button after single or batch conversions.
+- **New presets**: TikTok and Web 720p (10 presets total).
+
+### ⚡ Improved
+- **Machine-readable progress**: FFmpeg `-progress pipe:1` on stdout, with the
+  legacy `time=` stderr parser as a fallback. Percentages are monotonic, ETA
+  updates are throttled and a failed job never reports 100 %.
+- **Better failure messages**: the last FFmpeg stderr lines are preserved and
+  the GUI/CLI shows the final four instead of a generic error.
+- **More accurate estimates**: AV1/ProRes bits-per-pixel models, source-size
+  estimate for stream copy, and no CRF scaling for ProRes.
+- **Richer file summary**: FPS and audio sample rate/channel layout are exposed
+  in the info panel and `shuttle-codec probe`.
 
 ### 🐛 Fixed
-- **Unreadable completion dialog**: the message box after a conversion rendered
-  light text on a light background. Dialogs, tooltips and menus now follow the
-  dark theme through both the stylesheet and an application-wide dark palette.
-- **AMF quality was ignored**: `h264_amf`/`hevc_amf` encoding now applies the
-  CRF slider via `-rc cqp -qp_i/-qp_p` instead of only `-quality balanced`.
-- The CPU fallback command is rewritten in place, so no option ends up after the
-  output path (where FFmpeg warns and ignores it).
+- **Unreadable completion dialog**: dialogs, tooltips and menus now follow the
+  dark theme through both the stylesheet and the application palette.
+- **AMF quality was ignored**: `h264_amf`/`hevc_amf` now apply the CRF slider via
+  `-rc cqp -qp_i/-qp_p`.
+- **CPU fallback command** is rewritten in place, so no option ends up after the
+  output path.
 
 ### 🚀 Distribution & quality
-- **Windows installer** (Inno Setup, `installer/shuttle-codec.iss`),
-  **macOS zip** and a best-effort **Linux AppImage** in the release workflow.
-- **SHA-256 checksums** published with every release, plus optional signing and
-  notarization hooks (see [RELEASING.md](docs/RELEASING.md)).
-- **FFmpeg pinning**: `FFMPEG_BUILD_TAG` + `FFMPEG_ARCHIVE_SHA256` make the
-  bundled binaries reproducible and tamper-evident; the script refuses to
-  extract a mismatching archive.
-- **Version single source of truth** (`src/__init__.py`), HiDPI scaling flags,
-  and a CI job that builds the executable on Windows.
-- **262 tests** with an enforced coverage floor (80%, currently ~83%): `ruff`
-  clean on the whole tree (security rules included), `mypy --strict` clean on
-  `src/`, CodeQL scanning, a weekly `pip-audit` run and Dependabot updates.
-- **Real FFmpeg integration tests**: the suite runs a dozen actual conversions on
-  synthetic clips and skips them when no usable binary is present.
-- **Build provenance**: releases are attested with SLSA provenance, ship
-  `SHA256SUMS.txt` and a `pip-freeze.txt` manifest, and set `SOURCE_DATE_EPOCH`
-  so the same commit builds reproducibly.
-- **Accessibility**: every control exposes an accessible name, the log is
-  timestamped and state is never signalled by colour alone.
+- **338 tests** with an enforced 80 % coverage floor; `ruff` clean on the whole
+  tree (security rules included), `mypy --strict` clean on `src/`, CodeQL,
+  weekly `pip-audit` and Dependabot.
+- **Real FFmpeg integration tests** for the GUI engine and the CLI, skipped when
+  no usable binary is present.
+- Windows installer, macOS zip and best-effort Linux AppImage, plus SHA-256
+  checksums and SLSA build provenance.
 
 ### 📚 Documentation
-- Full user guide, troubleshooting/FAQ, architecture and release docs in English
-  and Spanish, plus [third-party notice obligations](THIRD_PARTY_NOTICES.md).
+- New [CLI reference](docs/CLI.md) and [market analysis](docs/MARKET_ANALYSIS.md),
+  with the user guide, FAQ and architecture updated in English and Spanish.
 
 > Older releases: see [CHANGELOG.md](CHANGELOG.md).
 
@@ -221,7 +259,7 @@ iscc installer/shuttle-codec.iss /DMyAppVersion=1.3.1
 ```bash
 pip install -e ".[dev]"
 
-python -m pytest tests/ -v                          # 262 tests
+python -m pytest tests/ -v                          # 338 tests
 python -m pytest tests/ --cov=src --cov-report=term # coverage (floor: 80%)
 ruff check .                                        # lint (security rules included)
 mypy src/                                           # strict type check
@@ -244,7 +282,8 @@ skips itself when FFmpeg is unavailable, so the suite stays green everywhere.
 shuttle-codec/
 ├── src/
 │   ├── __init__.py
-│   ├── main.py               # Entry point
+│   ├── main.py               # GUI entry point
+│   ├── cli.py                # Headless CLI (Qt-free)
 │   ├── app.py                # Main window (PyQt5) + orchestration
 │   ├── workers.py            # QThread conversion worker + batch manager
 │   ├── ffmpeg_handler.py     # FFmpeg/FFprobe command building & execution
@@ -256,6 +295,8 @@ shuttle-codec/
 │   └── i18n.py               # ES/EN translations
 ├── tests/
 │   ├── test_app_smoke.py        # headless UI wiring (skipped without Qt)
+│   ├── test_cli.py              # CLI parsing, dry-run, JSON and real runs
+│   ├── test_engine_features.py  # codecs, command flags, progress, thumbnails
 │   ├── test_ffmpeg_handler.py   # commands, formats, hardware, trim, audio, images
 │   ├── test_ffmpeg_integration.py # real FFmpeg runs (skipped without FFmpeg)
 │   ├── test_project_consistency.py # version, translations, docs links
@@ -268,7 +309,7 @@ shuttle-codec/
 │   ├── test_utils.py
 │   └── test_i18n.py
 ├── installer/               # Inno Setup script (Windows installer)
-├── docs/                    # User guide, FAQ, architecture, release notes, demo.gif
+├── docs/                    # User guide, CLI, FAQ, architecture, market analysis
 ├── resources/bin/           # Bundled FFmpeg binaries
 ├── download_ffmpeg.py       # FFmpeg downloader (with optional hash pinning)
 ├── build_exe.py             # PyInstaller builder
