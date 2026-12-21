@@ -21,6 +21,7 @@ from PyQt5.QtGui import (
     QIcon,
     QKeySequence,
     QPalette,
+    QPixmap,
 )
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -70,6 +71,7 @@ from .theme import (
     SUCCESS,
     SURFACE0,
     SURFACE1,
+    SURFACE2,
     TEXT,
     WARNING,
     build_stylesheet,
@@ -81,6 +83,7 @@ from .utils import (
     open_folder,
     qtime_to_seconds,
     shutdown_command,
+    unique_output_path,
 )
 from .workers import BatchConversionManager, BatchItem, ConversionThread
 
@@ -110,6 +113,8 @@ class MainWindow(QMainWindow):
         # Runtime status tracked so language switches can re-render correctly
         self._ffmpeg_ok: bool = True
         self._hw_info: str = ""
+        # Folder of the last successful output, offered by "Open output folder".
+        self._last_output_path: str = ""
 
         self.init_ui()
         self._load_settings()
@@ -305,6 +310,38 @@ class MainWindow(QMainWindow):
         self.image_quality_label.setText(tr("label_quality"))
         self.image_quality.setToolTip(tr("tip_image_quality"))
         self.image_resolution_label.setText(tr("label_resolution"))
+        self.video_audio_codec_label.setText(tr("label_audio_codec"))
+        self.video_audio_codec.setToolTip(tr("tip_audio_codec"))
+        self.video_audio_bitrate_label.setText(tr("label_audio_bitrate"))
+        self.video_audio_bitrate.setToolTip(tr("tip_audio_bitrate"))
+        self.hw_decode_check.setText(tr("chk_hw_decode"))
+        self.hw_decode_check.setToolTip(tr("tip_hw_decode"))
+        self.faststart_check.setText(tr("chk_faststart"))
+        self.faststart_check.setToolTip(tr("tip_faststart"))
+        self.strip_metadata_check.setText(tr("chk_strip_metadata"))
+        self.strip_metadata_check.setToolTip(tr("tip_strip_metadata"))
+        self.loudnorm_check.setText(tr("chk_loudnorm"))
+        self.loudnorm_check.setToolTip(tr("tip_loudnorm"))
+        self.copy_video_check.setText(tr("chk_copy_video"))
+        self.copy_video_check.setToolTip(tr("tip_copy_video"))
+        self.audio_sample_rate_label.setText(tr("label_sample_rate"))
+        self.audio_sample_rate.setToolTip(tr("tip_sample_rate"))
+        self.audio_sample_rate.setItemText(0, tr("resolution_original"))
+        self.audio_channels_label.setText(tr("label_channels"))
+        self.audio_channels.setToolTip(tr("tip_channels"))
+        self.audio_channels.setItemText(0, tr("resolution_original"))
+        self.audio_channels.setItemText(1, tr("channels_mono"))
+        self.audio_channels.setItemText(2, tr("channels_stereo"))
+        self.audio_loudnorm_check.setText(tr("chk_loudnorm"))
+        self.audio_loudnorm_check.setToolTip(tr("tip_loudnorm"))
+        self.output_dir_label.setText(tr("label_output_dir"))
+        self.output_dir_edit.setPlaceholderText(tr("placeholder_output_dir"))
+        self.output_dir_edit.setToolTip(tr("tip_output_dir"))
+        self.output_dir_btn.setText(tr("btn_choose_folder"))
+        self.output_dir_btn.setToolTip(tr("tip_output_dir"))
+        self.output_dir_clear_btn.setToolTip(tr("btn_clear_folder"))
+        self.open_output_btn.setText(tr("btn_open_output"))
+        self.open_output_btn.setToolTip(tr("tip_open_output"))
         self.trim_start_label.setText(tr("label_trim_start"))
         self.trim_end_label.setText(tr("label_trim_end"))
         self.trim_duration_label.setText(tr("label_trim_duration"))
@@ -407,6 +444,17 @@ class MainWindow(QMainWindow):
         self.info_frame.setVisible(False)
         info_layout = QHBoxLayout(self.info_frame)
         info_layout.setContentsMargins(8, 4, 8, 4)
+
+        # Small preview frame: instant visual confirmation of the loaded file.
+        self.info_thumb = QLabel()
+        self.info_thumb.setFixedSize(128, 72)
+        self.info_thumb.setAlignment(Qt.AlignCenter)  # type: ignore[attr-defined]
+        self.info_thumb.setStyleSheet(
+            f"background-color: {SURFACE0}; border: 1px solid {SURFACE2}; border-radius: 4px;"
+        )
+        self.info_thumb.setVisible(False)
+        info_layout.addWidget(self.info_thumb)
+        info_layout.addSpacing(8)
 
         self.info_name = QLabel("")
         self.info_name.setStyleSheet(f"color: {TEXT}; font-size: 12px; font-weight: bold;")
@@ -539,11 +587,33 @@ class MainWindow(QMainWindow):
         row6.addStretch()
         adv.addLayout(row6)
 
+        row6b = QHBoxLayout()
+        self.video_audio_codec_label = QLabel(tr("label_audio_codec"))
+        row6b.addWidget(self.video_audio_codec_label)
+        self.video_audio_codec = QComboBox()
+        self.video_audio_codec.setToolTip(tr("tip_audio_codec"))
+        self.video_audio_codec.addItems(["aac", "libmp3lame", "ac3", "flac", "libopus"])
+        row6b.addWidget(self.video_audio_codec)
+        row6b.addSpacing(12)
+        self.video_audio_bitrate_label = QLabel(tr("label_audio_bitrate"))
+        row6b.addWidget(self.video_audio_bitrate_label)
+        self.video_audio_bitrate = QComboBox()
+        self.video_audio_bitrate.setToolTip(tr("tip_audio_bitrate"))
+        self.video_audio_bitrate.addItems(["192k", "128k", "256k", "320k", "auto"])
+        self.video_audio_bitrate.currentIndexChanged.connect(self._update_estimate)
+        row6b.addWidget(self.video_audio_bitrate)
+        row6b.addStretch()
+        adv.addLayout(row6b)
+        self.video_keep_audio.toggled.connect(self._on_keep_audio_toggled)
+
         row7 = QHBoxLayout()
         self.hw_check = QCheckBox(tr("chk_hw_accel"))
         self.hw_check.setToolTip(tr("tip_hw_accel"))
         self.hw_check.setVisible(False)
         row7.addWidget(self.hw_check)
+        self.hw_decode_check = QCheckBox(tr("chk_hw_decode"))
+        self.hw_decode_check.setToolTip(tr("tip_hw_decode"))
+        row7.addWidget(self.hw_decode_check)
         row7.addStretch()
         adv.addLayout(row7)
 
@@ -569,6 +639,30 @@ class MainWindow(QMainWindow):
         row8.addStretch()
         adv.addLayout(row8)
 
+        row10 = QHBoxLayout()
+        self.faststart_check = QCheckBox(tr("chk_faststart"))
+        self.faststart_check.setToolTip(tr("tip_faststart"))
+        self.faststart_check.setChecked(True)
+        row10.addWidget(self.faststart_check)
+        row10.addSpacing(12)
+        self.strip_metadata_check = QCheckBox(tr("chk_strip_metadata"))
+        self.strip_metadata_check.setToolTip(tr("tip_strip_metadata"))
+        row10.addWidget(self.strip_metadata_check)
+        row10.addStretch()
+        adv.addLayout(row10)
+
+        row11 = QHBoxLayout()
+        self.loudnorm_check = QCheckBox(tr("chk_loudnorm"))
+        self.loudnorm_check.setToolTip(tr("tip_loudnorm"))
+        row11.addWidget(self.loudnorm_check)
+        row11.addSpacing(12)
+        self.copy_video_check = QCheckBox(tr("chk_copy_video"))
+        self.copy_video_check.setToolTip(tr("tip_copy_video"))
+        self.copy_video_check.toggled.connect(self._update_estimate)
+        row11.addWidget(self.copy_video_check)
+        row11.addStretch()
+        adv.addLayout(row11)
+
         # Any of these changes the estimated output size.
         self.video_format.currentIndexChanged.connect(self._update_estimate)
         self.video_crf.valueChanged.connect(self._update_estimate)
@@ -580,6 +674,12 @@ class MainWindow(QMainWindow):
         video_layout.addWidget(self.advanced_video)
         video_layout.addStretch()
         layout.addWidget(self.video_group)
+
+    def _on_keep_audio_toggled(self, checked: bool) -> None:
+        """Audio codec/bitrate only apply while audio is kept."""
+        self.video_audio_codec.setEnabled(checked)
+        self.video_audio_bitrate.setEnabled(checked)
+        self.loudnorm_check.setEnabled(checked)
 
     def _create_image_section(self, layout: QVBoxLayout) -> None:
         """
@@ -686,6 +786,34 @@ class MainWindow(QMainWindow):
         row2.addWidget(self.audio_bitrate)
         row2.addStretch()
         audio_layout.addLayout(row2)
+
+        row3 = QHBoxLayout()
+        self.audio_sample_rate_label = QLabel(tr("label_sample_rate"))
+        row3.addWidget(self.audio_sample_rate_label)
+        self.audio_sample_rate = QComboBox()
+        self.audio_sample_rate.setToolTip(tr("tip_sample_rate"))
+        self.audio_sample_rate.addItem(tr("resolution_original"), None)
+        for rate in ("48000", "44100", "32000", "22050", "16000"):
+            self.audio_sample_rate.addItem(f"{rate} Hz", rate)
+        row3.addWidget(self.audio_sample_rate)
+        row3.addSpacing(12)
+        self.audio_channels_label = QLabel(tr("label_channels"))
+        row3.addWidget(self.audio_channels_label)
+        self.audio_channels = QComboBox()
+        self.audio_channels.setToolTip(tr("tip_channels"))
+        self.audio_channels.addItem(tr("resolution_original"), None)
+        self.audio_channels.addItem(tr("channels_mono"), "1")
+        self.audio_channels.addItem(tr("channels_stereo"), "2")
+        row3.addWidget(self.audio_channels)
+        row3.addStretch()
+        audio_layout.addLayout(row3)
+
+        row4 = QHBoxLayout()
+        self.audio_loudnorm_check = QCheckBox(tr("chk_loudnorm"))
+        self.audio_loudnorm_check.setToolTip(tr("tip_loudnorm"))
+        row4.addWidget(self.audio_loudnorm_check)
+        row4.addStretch()
+        audio_layout.addLayout(row4)
 
         layout.addWidget(self.audio_group)
 
@@ -794,6 +922,24 @@ class MainWindow(QMainWindow):
         self.batch_list.setAlternatingRowColors(False)
         batch_layout.addWidget(self.batch_list, 1)
 
+        out_row = QHBoxLayout()
+        self.output_dir_label = QLabel(tr("label_output_dir"))
+        out_row.addWidget(self.output_dir_label)
+        self.output_dir_edit = QLineEdit()
+        self.output_dir_edit.setPlaceholderText(tr("placeholder_output_dir"))
+        self.output_dir_edit.setToolTip(tr("tip_output_dir"))
+        out_row.addWidget(self.output_dir_edit, 1)
+        self.output_dir_btn = QPushButton(tr("btn_choose_folder"))
+        self.output_dir_btn.setToolTip(tr("tip_output_dir"))
+        self.output_dir_btn.clicked.connect(self._choose_output_dir)
+        out_row.addWidget(self.output_dir_btn)
+        self.output_dir_clear_btn = QPushButton("✕")
+        self.output_dir_clear_btn.setToolTip(tr("btn_clear_folder"))
+        self.output_dir_clear_btn.setFixedWidth(36)
+        self.output_dir_clear_btn.clicked.connect(self.output_dir_edit.clear)
+        out_row.addWidget(self.output_dir_clear_btn)
+        batch_layout.addLayout(out_row)
+
         btn_row = QHBoxLayout()
         self.add_batch_btn = QPushButton(tr("btn_add_batch"))
         self.add_batch_btn.clicked.connect(self._add_to_batch)
@@ -859,6 +1005,13 @@ class MainWindow(QMainWindow):
         self.cancel_btn.setMinimumHeight(48)
         btn_layout.addWidget(self.cancel_btn)
 
+        self.open_output_btn = QPushButton(tr("btn_open_output"))
+        self.open_output_btn.setToolTip(tr("tip_open_output"))
+        self.open_output_btn.setMinimumHeight(48)
+        self.open_output_btn.setEnabled(False)
+        self.open_output_btn.clicked.connect(self._open_last_output_folder)
+        btn_layout.addWidget(self.open_output_btn)
+
         progress_layout.addLayout(btn_layout)
         layout.addWidget(self.progress_group)
 
@@ -908,7 +1061,14 @@ class MainWindow(QMainWindow):
             (self.video_resolution, "label_resolution", "tip_resolution"),
             (self.video_fps, "label_fps", "tip_fps"),
             (self.video_keep_audio, "chk_keep_audio", "tip_keep_audio"),
+            (self.video_audio_codec, "label_audio_codec", "tip_audio_codec"),
+            (self.video_audio_bitrate, "label_audio_bitrate", "tip_audio_bitrate"),
             (self.hw_check, "chk_hw_accel", "tip_hw_accel"),
+            (self.hw_decode_check, "chk_hw_decode", "tip_hw_decode"),
+            (self.faststart_check, "chk_faststart", "tip_faststart"),
+            (self.strip_metadata_check, "chk_strip_metadata", "tip_strip_metadata"),
+            (self.loudnorm_check, "chk_loudnorm", "tip_loudnorm"),
+            (self.copy_video_check, "chk_copy_video", "tip_copy_video"),
             (self.extract_audio_check, "chk_extract_audio", "tip_extract_audio"),
             (self.target_check, "chk_target_size", "tip_target_size"),
             (self.target_size, "label_target_size", "tip_target_size"),
@@ -919,10 +1079,16 @@ class MainWindow(QMainWindow):
             (self.image_resolution, "label_resolution", "tip_resolution"),
             (self.audio_format, "label_format", "tip_format"),
             (self.audio_bitrate, "label_bitrate", None),
+            (self.audio_sample_rate, "label_sample_rate", "tip_sample_rate"),
+            (self.audio_channels, "label_channels", "tip_channels"),
+            (self.audio_loudnorm_check, "chk_loudnorm", "tip_loudnorm"),
             (self.trim_enable, "chk_trim_enable", None),
             (self.trim_start, "label_trim_start", None),
             (self.trim_end, "label_trim_end", None),
             (self.batch_list, "group_batch", None),
+            (self.output_dir_edit, "label_output_dir", "tip_output_dir"),
+            (self.output_dir_btn, "btn_choose_folder", "tip_output_dir"),
+            (self.output_dir_clear_btn, "btn_clear_folder", None),
             (self.add_batch_btn, "btn_add_batch", None),
             (self.remove_batch_btn, "btn_remove_batch", None),
             (self.clear_batch_btn, "btn_clear_batch", None),
@@ -930,6 +1096,7 @@ class MainWindow(QMainWindow):
             (self.progress_bar, "group_progress", None),
             (self.convert_btn, "btn_convert", "tip_convert"),
             (self.cancel_btn, "btn_cancel", "tip_cancel"),
+            (self.open_output_btn, "btn_open_output", "tip_open_output"),
             (self.log_output, "group_log", None),
         ]
         for widget, name_key, description_key in controls:
@@ -1016,6 +1183,17 @@ class MainWindow(QMainWindow):
         image_res = self.image_resolution.currentData()
         self.settings.setValue("image/resolution", str(image_res) if image_res else "")
         self.settings.setValue("batch/shutdown", self.shutdown_check.isChecked())
+        self.settings.setValue("batch/output_dir", self.output_dir_edit.text().strip())
+        self.settings.setValue("video/audio_codec", self.video_audio_codec.currentText())
+        self.settings.setValue("video/audio_bitrate", self.video_audio_bitrate.currentText())
+        self.settings.setValue("video/faststart", self.faststart_check.isChecked())
+        self.settings.setValue("video/strip_metadata", self.strip_metadata_check.isChecked())
+        self.settings.setValue("video/loudnorm", self.loudnorm_check.isChecked())
+        self.settings.setValue("video/copy_video", self.copy_video_check.isChecked())
+        self.settings.setValue("video/hw_decode", self.hw_decode_check.isChecked())
+        self.settings.setValue("audio/sample_rate", str(self.audio_sample_rate.currentData() or ""))
+        self.settings.setValue("audio/channels", str(self.audio_channels.currentData() or ""))
+        self.settings.setValue("audio/loudnorm", self.audio_loudnorm_check.isChecked())
         preset_id = self.preset_combo.currentData()
         if preset_id and isinstance(preset_id, str):
             self.settings.setValue("preset/id", preset_id)
@@ -1102,6 +1280,36 @@ class MainWindow(QMainWindow):
         shutdown = self.settings.value("batch/shutdown")
         if shutdown is not None:
             self.shutdown_check.setChecked(str(shutdown).lower() in ("true", "1", "yes"))
+        output_dir = self.settings.value("batch/output_dir")
+        if output_dir and isinstance(output_dir, str):
+            self.output_dir_edit.setText(output_dir)
+        acodec = self.settings.value("video/audio_codec")
+        if acodec and isinstance(acodec, str) and self.video_audio_codec.findText(acodec) >= 0:
+            self.video_audio_codec.setCurrentText(acodec)
+        vbitrate = self.settings.value("video/audio_bitrate")
+        if vbitrate and isinstance(vbitrate, str) and self.video_audio_bitrate.findText(vbitrate) >= 0:
+            self.video_audio_bitrate.setCurrentText(vbitrate)
+        for key, widget in (
+            ("video/faststart", self.faststart_check),
+            ("video/strip_metadata", self.strip_metadata_check),
+            ("video/loudnorm", self.loudnorm_check),
+            ("video/copy_video", self.copy_video_check),
+            ("video/hw_decode", self.hw_decode_check),
+            ("audio/loudnorm", self.audio_loudnorm_check),
+        ):
+            stored = self.settings.value(key)
+            if stored is not None:
+                widget.setChecked(str(stored).lower() in ("true", "1", "yes"))
+        sample_rate = self.settings.value("audio/sample_rate")
+        if sample_rate and isinstance(sample_rate, str):
+            idx = self.audio_sample_rate.findData(sample_rate)
+            if idx >= 0:
+                self.audio_sample_rate.setCurrentIndex(idx)
+        channels = self.settings.value("audio/channels")
+        if channels and isinstance(channels, str):
+            idx = self.audio_channels.findData(channels)
+            if idx >= 0:
+                self.audio_channels.setCurrentIndex(idx)
 
         self._restore_batch()
 
@@ -1223,6 +1431,7 @@ class MainWindow(QMainWindow):
                 break
 
         self.video_keep_audio.setChecked(preset.get("keep_audio", True))
+        self.faststart_check.setChecked(bool(preset.get("faststart", False)))
 
     # ─── FILE HANDLING ──────────────────────────────────────────────────────────
     @staticmethod
@@ -1265,6 +1474,8 @@ class MainWindow(QMainWindow):
         self.eta_label.setText("")
         self.speed_label.setText("")
         self.info_frame.setVisible(False)
+        self.info_thumb.clear()
+        self.info_thumb.setVisible(False)
         self.frame_check.setChecked(False)
         self._update_mode_visibility()
         self.status_bar.showMessage(tr("status_ready"))
@@ -1301,6 +1512,17 @@ class MainWindow(QMainWindow):
             duration_str = summary['duration_str'] if summary.get('duration') else "—"
             self.info_duration.setText(f"⏱ {duration_str}{bitrate_str}")
             self.info_frame.setVisible(True)
+
+        thumb = self._load_thumbnail(file_path) if self.media_info else None
+        if thumb is not None and not thumb.isNull():
+            target = self.info_thumb.size()
+            self.info_thumb.setPixmap(
+                thumb.scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)  # type: ignore[attr-defined]
+            )
+            self.info_thumb.setVisible(True)
+        else:
+            self.info_thumb.clear()
+            self.info_thumb.setVisible(False)
 
         codecs = self.ffmpeg.get_codecs(file_path)
         width, height = self.ffmpeg.get_resolution(file_path)
@@ -1392,6 +1614,19 @@ class MainWindow(QMainWindow):
         else:
             self.info_estimate.setText(tr("estimate_unknown"))
 
+    def _load_thumbnail(self, file_path: str) -> QPixmap | None:
+        """Decode a small preview frame into a QPixmap (None when unavailable)."""
+        try:
+            data = self.ffmpeg.extract_thumbnail_png(file_path, width=256)
+        except Exception:
+            return None
+        if not data:
+            return None
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(data, "PNG"):
+            return None
+        return pixmap
+
     def _auto_detect_best(self, codecs: dict[str, str | None], width: int | None, height: int | None) -> None:
         if width and height:
             max_dim = max(width, height)
@@ -1447,6 +1682,21 @@ class MainWindow(QMainWindow):
                 self._add_single_to_batch(fp)
 
     # ─── BATCH ──────────────────────────────────────────────────────────────────
+    def _choose_output_dir(self) -> None:
+        """Pick the folder batch outputs are written to."""
+        current = self.output_dir_edit.text().strip() or str(self.settings.value("last_dir", "") or "")
+        directory = QFileDialog.getExistingDirectory(self, tr("label_output_dir"), current)
+        if directory:
+            self.output_dir_edit.setText(directory)
+
+    def _open_last_output_folder(self) -> None:
+        """Open the folder of the most recent successful conversion."""
+        if not self._last_output_path:
+            return
+        folder = os.path.dirname(self._last_output_path)
+        if not open_folder(folder or self._last_output_path):
+            QMessageBox.warning(self, tr("title_warning"), self._last_output_path)
+
     def _add_to_batch(self) -> None:
         last_dir = self.settings.value("last_dir", "")
         files, _ = QFileDialog.getOpenFileNames(
@@ -1555,6 +1805,11 @@ class MainWindow(QMainWindow):
                 "audio_codec": "aac",
                 "audio_bitrate": "192k",
                 "hw_accel": False,
+                "hw_decode": False,
+                "copy_video": False,
+                "faststart": bool(preset.get("faststart", False)),
+                "strip_metadata": False,
+                "loudnorm": False,
                 "extension": fmt["extension"] if fmt else ".mp4",
                 # Presets always keep constant quality; no target size.
                 "target_size_mb": None,
@@ -1575,11 +1830,16 @@ class MainWindow(QMainWindow):
             "framerate": None if str(fps_raw) == "Original" else str(fps_raw),
             "keep_audio": self.video_keep_audio.isChecked() if not is_gif else False,
             "copy_audio": self.video_keep_audio.isChecked() and not is_gif,
-            "audio_codec": "aac",
-            "audio_bitrate": "192k",
+            "audio_codec": self.video_audio_codec.currentText() or "aac",
+            "audio_bitrate": self.video_audio_bitrate.currentText() or "192k",
             # isVisibleTo: the checkbox counts as active even when the window is
             # not shown yet (headless runs, tests).
             "hw_accel": self.hw_check.isChecked() if self.hw_check.isVisibleTo(self) else False,
+            "hw_decode": self.hw_decode_check.isChecked(),
+            "copy_video": self.copy_video_check.isChecked(),
+            "faststart": self.faststart_check.isChecked(),
+            "strip_metadata": self.strip_metadata_check.isChecked(),
+            "loudnorm": self.loudnorm_check.isChecked() and self.video_keep_audio.isChecked(),
             "extension": fmt["extension"] if fmt else ".mp4",
             "target_size_mb": self.target_size.value() if self.target_check.isChecked() else None,
         }
@@ -1595,35 +1855,58 @@ class MainWindow(QMainWindow):
             "resolution": RESOLUTION_MAP.get(str(res_data)) if res_data else None,
             "extension": fmt["extension"] if fmt else ".png",
             "keep_audio": False,
+            "strip_metadata": self.strip_metadata_check.isChecked(),
             "target_size_mb": None,
         }
+
+    def _audio_extra_settings(self) -> dict[str, Any]:
+        """Optional audio controls shared by audio-only and extract-audio modes."""
+        sample_rate = self.audio_sample_rate.currentData()
+        channels = self.audio_channels.currentData()
+        extra: dict[str, Any] = {"loudnorm": self.audio_loudnorm_check.isChecked()}
+        if sample_rate:
+            extra["sample_rate"] = str(sample_rate)
+        if channels:
+            extra["channels"] = str(channels)
+        return extra
 
     def _get_settings_from_ui(self) -> tuple[str, dict[str, Any]]:
         """Return (mode, settings). Audio-only files convert with mode='audio'."""
         if self._audio_mode:
             fmt_name = self.audio_format.currentText()
-            return "audio", {
+            settings: dict[str, Any] = {
                 "format": fmt_name,
                 "bitrate": self.audio_bitrate.currentText(),
                 "extension": self.ffmpeg.AUDIO_FORMATS.get(fmt_name, {}).get("extension", ".mp3"),
             }
+            settings.update(self._audio_extra_settings())
+            return "audio", settings
         if self._image_mode or self._frame_export_enabled():
             return "image", self._collect_image_settings()
         if self._extract_audio_enabled():
             fmt_name = self.audio_format.currentText()
             fmt = self.ffmpeg.AUDIO_FORMATS.get(fmt_name, {})
-            return "extract_audio", {
+            extract_settings: dict[str, Any] = {
                 "format": fmt_name,
                 "audio_codec": fmt.get("audio_codec", "libmp3lame"),
                 "bitrate": self.audio_bitrate.currentText(),
                 "extension": fmt.get("extension", ".mp3"),
                 "target_size_mb": None,
             }
+            extract_settings.update(self._audio_extra_settings())
+            return "extract_audio", extract_settings
         if self.simple_mode and self._preset_settings:
             return "video", self._collect_video_settings(self._preset_settings)
         return "video", self._collect_video_settings()
 
-    def _build_output_path(self, input_path: str) -> str:
+    def _build_output_path(
+        self, input_path: str, directory: str | None = None, reserved: set[str] | None = None
+    ) -> str:
+        """Default output name: `<input>_shuttle<ext>`, optionally inside `directory`.
+
+        When a directory is used, an existing file is never overwritten: a
+        numeric suffix is added instead (and `reserved` keeps a batch unique).
+        """
         mode, settings = self._get_settings_from_ui()
         if mode in ("audio", "extract_audio"):
             ext = settings.get("extension", ".mp3")
@@ -1632,6 +1915,14 @@ class MainWindow(QMainWindow):
         else:
             fmt = self.ffmpeg.VIDEO_FORMATS.get(settings["format"])
             ext = fmt["extension"] if fmt else ".mp4"
+        if directory:
+            try:
+                os.makedirs(directory, exist_ok=True)
+            except OSError:
+                directory = None
+        if directory:
+            stem = os.path.splitext(os.path.basename(input_path))[0]
+            return unique_output_path(os.path.join(directory, f"{stem}_shuttle{ext}"), reserved)
         base, _ = os.path.splitext(input_path)
         return f"{base}_shuttle{ext}"
 
@@ -1692,10 +1983,12 @@ class MainWindow(QMainWindow):
     def _start_batch_conversion(self) -> None:
         mode, settings = self._get_settings_from_ui()
         trim_start, trim_duration = self._conversion_plan(mode)
+        out_dir = self.output_dir_edit.text().strip() or None
+        reserved: set[str] = set()
 
         items: list[BatchItem] = []
         for inp, _ in self.batch_items:
-            output = self._build_output_path(inp)
+            output = self._build_output_path(inp, out_dir, reserved)
             cmd = self.ffmpeg.build_convert_command(
                 inp, output, mode, settings,
                 trim_start=trim_start, trim_duration=trim_duration
@@ -1740,6 +2033,11 @@ class MainWindow(QMainWindow):
         self.batch_progress.setVisible(False)
         self._append_log(tr("msg_batch_done", success_count, total))
         self.status_bar.showMessage(tr("msg_batch_status", success_count, total))
+        for ok, path in reversed(self.batch_manager.results):
+            if ok and path:
+                self._last_output_path = path
+                self.open_output_btn.setEnabled(True)
+                break
         if self.batch_manager.cancelled:
             # A cancelled batch also reaches this slot: reporting "completed"
             # and offering to shut the machine down would be misleading.
@@ -1787,6 +2085,9 @@ class MainWindow(QMainWindow):
 
         if success:
             self.status_bar.showMessage(f"✅ {tr('msg_conversion_success')} {description}")
+            if output_path:
+                self._last_output_path = output_path
+                self.open_output_btn.setEnabled(True)
             reply = QMessageBox.information(
                 self, tr("title_completed"),
                 tr("msg_conversion_completed", output_path),

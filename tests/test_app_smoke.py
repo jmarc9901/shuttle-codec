@@ -78,6 +78,22 @@ class TestMainWindowSmoke(unittest.TestCase):
         self.window.image_format.setCurrentText("PNG")
         self.window.video_format.setCurrentText("MP4 (H.264)")
         self.window.hw_check.setChecked(False)
+        self.window.video_keep_audio.setChecked(True)
+        self.window.hw_decode_check.setChecked(False)
+        self.window.faststart_check.setChecked(True)
+        self.window.strip_metadata_check.setChecked(False)
+        self.window.loudnorm_check.setChecked(False)
+        self.window.copy_video_check.setChecked(False)
+        self.window.video_audio_codec.setCurrentText("aac")
+        self.window.video_audio_bitrate.setCurrentText("192k")
+        self.window.audio_sample_rate.setCurrentIndex(0)
+        self.window.audio_channels.setCurrentIndex(0)
+        self.window.audio_loudnorm_check.setChecked(False)
+        self.window.output_dir_edit.clear()
+        self.window._last_output_path = ""
+        self.window.open_output_btn.setEnabled(False)
+        self.window.info_thumb.clear()
+        self.window.info_thumb.setVisible(False)
         self.window._set_simple_mode(True)
         self.window._clear_batch()
         self.window.retranslate_ui()
@@ -108,7 +124,9 @@ class TestMainWindowSmoke(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def test_window_and_presets_construct(self) -> None:
-        self.assertEqual(self.window.preset_combo.count(), 8)
+        from src.presets import get_preset_ids
+
+        self.assertEqual(self.window.preset_combo.count(), len(get_preset_ids()))
         self.assertTrue(self.window.simple_mode)
         # Nothing selected yet, so conversion must not be offered.
         self.assertFalse(self.window.convert_btn.isEnabled())
@@ -185,6 +203,14 @@ class TestMainWindowSmoke(unittest.TestCase):
             "0000000049454e44ae426082"
         )
         return self._temp_file(".png", png)
+
+    def _valid_png(self) -> bytes:
+        # Real, decodable 1x1 PNG (the fixture above is only a file placeholder).
+        import base64
+
+        return base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        )
 
     def test_image_input_switches_to_image_mode(self) -> None:
         image = self._temp_image()
@@ -530,6 +556,286 @@ class TestMainWindowSmoke(unittest.TestCase):
             self.assertTrue(event.isAccepted())
         finally:
             self.window.current_thread = None
+
+    # ─── v2.0 controls: privacy, audio, faststart and output folder ──────────
+    def test_faststart_is_on_by_default_and_reaches_the_command(self) -> None:
+        self.assertTrue(self.window.faststart_check.isChecked())
+        video = self._temp_file(".mp4")
+        self.window._set_simple_mode(False)
+        self.window.load_file(video)
+        self.window.video_format.setCurrentText("MP4 (H.264)")
+        mode, settings = self.window._get_settings_from_ui()
+
+        self.assertEqual(mode, "video")
+        self.assertTrue(settings["faststart"])
+        cmd = self.window.ffmpeg.build_convert_command(video, "out.mp4", mode, settings)
+        self.assertIsNotNone(cmd)
+        assert cmd is not None
+        self.assertIn("+faststart", cmd)
+
+        self.window.faststart_check.setChecked(False)
+        _, settings = self.window._get_settings_from_ui()
+        self.assertFalse(settings["faststart"])
+
+    def test_privacy_and_audio_extras_reach_the_video_command(self) -> None:
+        video = self._temp_file(".mp4")
+        self.window._set_simple_mode(False)
+        self.window.load_file(video)
+        self.window.video_format.setCurrentText("MP4 (H.264)")
+        self.window.strip_metadata_check.setChecked(True)
+        self.window.loudnorm_check.setChecked(True)
+        self.window.copy_video_check.setChecked(True)
+        self.window.hw_decode_check.setChecked(True)
+        self.window.video_audio_codec.setCurrentText("ac3")
+        self.window.video_audio_bitrate.setCurrentText("320k")
+
+        mode, settings = self.window._get_settings_from_ui()
+        self.assertEqual(mode, "video")
+        self.assertTrue(settings["strip_metadata"])
+        self.assertTrue(settings["loudnorm"])
+        self.assertTrue(settings["copy_video"])
+        self.assertTrue(settings["hw_decode"])
+        self.assertEqual(settings["audio_codec"], "ac3")
+        self.assertEqual(settings["audio_bitrate"], "320k")
+
+        cmd = self.window.ffmpeg.build_convert_command(video, "out.mp4", mode, settings)
+        self.assertIsNotNone(cmd)
+        assert cmd is not None
+        joined = " ".join(cmd)
+        self.assertIn("-map_metadata -1", joined)
+        self.assertIn("-c:v copy", joined)
+        self.assertIn("-af loudnorm", joined)
+        self.assertIn("-hwaccel auto", joined)
+        self.assertIn("-c:a ac3", joined)
+        self.assertIn("-b:a 320k", joined)
+
+    def test_audio_controls_follow_keep_audio_and_loudnorm_requires_it(self) -> None:
+        self.window._set_simple_mode(False)
+        self.window.loudnorm_check.setChecked(True)
+        self.window.video_keep_audio.setChecked(False)
+
+        self.assertFalse(self.window.loudnorm_check.isEnabled())
+        self.assertFalse(self.window.video_audio_codec.isEnabled())
+        self.assertFalse(self.window.video_audio_bitrate.isEnabled())
+        _, settings = self.window._get_settings_from_ui()
+        self.assertFalse(settings["keep_audio"])
+        self.assertFalse(settings["loudnorm"])
+
+        self.window.video_keep_audio.setChecked(True)
+        self.assertTrue(self.window.loudnorm_check.isEnabled())
+        _, settings = self.window._get_settings_from_ui()
+        self.assertTrue(settings["loudnorm"])
+
+    def test_audio_extras_apply_to_audio_files_and_extraction(self) -> None:
+        audio = self._temp_file(".wav")
+        video = self._temp_file(".mp4")
+        self.window._set_simple_mode(False)
+        audio_summary = {
+            "filename": os.path.basename(audio),
+            "size_mb": 0.1,
+            "video_codec": None,
+            "audio_codec": "pcm_s16le",
+            "width": None,
+            "height": None,
+            "duration": 2.0,
+            "duration_str": "00:00:02",
+            "bitrate": 1411,
+            "fps": None,
+            "audio_sample_rate": 44100,
+            "audio_channels": 2,
+        }
+        with patch.object(self.window.ffmpeg, "get_media_info", return_value={"format": {}, "streams": []}), \
+                patch.object(self.window.ffmpeg, "get_file_summary", return_value=audio_summary), \
+                patch.object(self.window.ffmpeg, "get_codecs", return_value={"video": None, "audio": "pcm_s16le"}), \
+                patch.object(self.window.ffmpeg, "get_resolution", return_value=(None, None)), \
+                patch.object(self.window.ffmpeg, "extract_thumbnail_png", return_value=None):
+            self.window.load_file(audio)
+        self.assertTrue(self.window._audio_mode)
+        self.window.audio_format.setCurrentText("MP3")
+        rate_index = self.window.audio_sample_rate.findData("48000")
+        channels_index = self.window.audio_channels.findData("1")
+        self.assertGreaterEqual(rate_index, 0)
+        self.assertGreaterEqual(channels_index, 0)
+        self.window.audio_sample_rate.setCurrentIndex(rate_index)
+        self.window.audio_channels.setCurrentIndex(channels_index)
+        self.window.audio_loudnorm_check.setChecked(True)
+
+        mode, settings = self.window._get_settings_from_ui()
+        self.assertEqual(mode, "audio")
+        self.assertEqual(settings["sample_rate"], "48000")
+        self.assertEqual(settings["channels"], "1")
+        self.assertTrue(settings["loudnorm"])
+        cmd = self.window.ffmpeg.build_convert_command(audio, "out.mp3", mode, settings)
+        self.assertIsNotNone(cmd)
+        assert cmd is not None
+        self.assertIn("-ar 48000", " ".join(cmd))
+        self.assertIn("-ac 1", " ".join(cmd))
+        self.assertIn("-af loudnorm", " ".join(cmd))
+
+        self.window.load_file(video)
+        self.window.extract_audio_check.setChecked(True)
+        self.window.audio_format.setCurrentText("Opus")
+        mode, settings = self.window._get_settings_from_ui()
+        self.assertEqual(mode, "extract_audio")
+        self.assertEqual(settings["audio_codec"], "libopus")
+        self.assertEqual(settings["sample_rate"], "48000")
+        self.assertEqual(settings["channels"], "1")
+        self.assertTrue(settings["loudnorm"])
+        self.assertTrue(self.window._build_output_path(video).endswith(".opus"))
+
+    def test_batch_output_folder_creates_unique_names(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            out_dir = os.path.join(root, "exports")
+            first_dir = os.path.join(root, "a")
+            second_dir = os.path.join(root, "b")
+            os.makedirs(first_dir)
+            os.makedirs(second_dir)
+            first = os.path.join(first_dir, "clip.mp4")
+            second = os.path.join(second_dir, "clip.mp4")
+            for path in (first, second):
+                with open(path, "wb") as handle:
+                    handle.write(b"fake")
+            os.makedirs(out_dir)
+            # A pre-existing export with the default name must not be overwritten.
+            open(os.path.join(out_dir, "clip_shuttle.mkv"), "wb").close()
+
+            self.window._set_simple_mode(False)
+            self.window.load_file(first)
+            self.window.video_format.setCurrentText("MKV (H.264)")
+            self.window.output_dir_edit.setText(out_dir)
+            self.window._add_single_to_batch(first)
+            self.window._add_single_to_batch(second)
+
+            with patch.object(self.window.batch_manager, "start") as start:
+                self.window._start_batch_conversion()
+
+            items = start.call_args[0][1]
+            names = [os.path.basename(item.output_path) for item in items]
+            self.assertEqual(names, ["clip_shuttle_1.mkv", "clip_shuttle_2.mkv"])
+            for item in items:
+                self.assertEqual(os.path.dirname(item.output_path), out_dir)
+
+    def test_successful_conversion_enables_open_output_folder(self) -> None:
+        output = os.path.join(tempfile.gettempdir(), "shuttle_success_out.mp4")
+        with patch.object(QMessageBox, "information", return_value=QMessageBox.Ok):
+            self.window._on_conversion_finished(True, "clip → out", output)
+
+        self.assertTrue(self.window.open_output_btn.isEnabled())
+        self.assertEqual(self.window._last_output_path, output)
+        with patch("src.app.open_folder", return_value=True) as opener:
+            self.window._open_last_output_folder()
+        opener.assert_called_once_with(os.path.dirname(output))
+
+        with patch("src.app.open_folder", return_value=False), \
+                patch.object(QMessageBox, "warning") as warning:
+            self.window._open_last_output_folder()
+        warning.assert_called_once()
+
+    def test_thumbnail_helper_handles_missing_invalid_and_valid_data(self) -> None:
+        with patch.object(self.window.ffmpeg, "extract_thumbnail_png", return_value=None):
+            self.assertIsNone(self.window._load_thumbnail("clip.mp4"))
+        with patch.object(self.window.ffmpeg, "extract_thumbnail_png", return_value=b"not a png"):
+            self.assertIsNone(self.window._load_thumbnail("clip.mp4"))
+
+        png = self._valid_png()
+        with patch.object(self.window.ffmpeg, "extract_thumbnail_png", return_value=png) as extract:
+            pixmap = self.window._load_thumbnail("clip.png")
+        self.assertIsNotNone(pixmap)
+        assert pixmap is not None
+        self.assertFalse(pixmap.isNull())
+        self.assertEqual(extract.call_args[1].get("width"), 256)
+
+    def test_load_file_shows_the_thumbnail_and_clear_hides_it(self) -> None:
+        video = self._temp_file(".mp4")
+        png = self._valid_png()
+        summary = {
+            "filename": os.path.basename(video),
+            "size_mb": 0.1,
+            "video_codec": "h264",
+            "audio_codec": None,
+            "width": 640,
+            "height": 360,
+            "duration": 2.0,
+            "duration_str": "00:00:02",
+            "bitrate": 500,
+            "fps": 25.0,
+            "audio_sample_rate": None,
+            "audio_channels": None,
+        }
+        with patch.object(self.window.ffmpeg, "get_media_info", return_value={"format": {}, "streams": []}), \
+                patch.object(self.window.ffmpeg, "get_file_summary", return_value=summary), \
+                patch.object(self.window.ffmpeg, "get_codecs", return_value={"video": "h264", "audio": None}), \
+                patch.object(self.window.ffmpeg, "get_resolution", return_value=(640, 360)), \
+                patch.object(self.window.ffmpeg, "extract_thumbnail_png", return_value=png) as extract:
+            self.window.load_file(video)
+
+        extract.assert_called_once()
+        self.assertFalse(self.window.info_thumb.isHidden())
+        pixmap = self.window.info_thumb.pixmap()
+        self.assertIsNotNone(pixmap)
+        assert pixmap is not None
+        self.assertFalse(pixmap.isNull())
+
+        self.window.clear_file()
+        self.assertTrue(self.window.info_thumb.isHidden())
+
+    def test_new_controls_are_persisted_and_restored(self) -> None:
+        self.window._set_simple_mode(False)
+        self.window.video_format.setCurrentText("MP4 (AV1)")
+        self.window.faststart_check.setChecked(False)
+        self.window.strip_metadata_check.setChecked(True)
+        self.window.loudnorm_check.setChecked(True)
+        self.window.copy_video_check.setChecked(True)
+        self.window.hw_decode_check.setChecked(True)
+        self.window.video_audio_codec.setCurrentText("ac3")
+        self.window.video_audio_bitrate.setCurrentText("320k")
+        self.window.audio_sample_rate.setCurrentIndex(self.window.audio_sample_rate.findData("48000"))
+        self.window.audio_channels.setCurrentIndex(self.window.audio_channels.findData("2"))
+        self.window.audio_loudnorm_check.setChecked(True)
+        self.window.output_dir_edit.setText("E:/exports")
+        self.window._save_settings()
+
+        settings = self.window.settings
+        self.assertEqual(settings.value("video/format"), "MP4 (AV1)")
+        self.assertEqual(str(settings.value("video/faststart")).lower(), "false")
+        self.assertEqual(str(settings.value("video/strip_metadata")).lower(), "true")
+        self.assertEqual(str(settings.value("video/copy_video")).lower(), "true")
+        self.assertEqual(settings.value("video/audio_codec"), "ac3")
+        self.assertEqual(settings.value("audio/sample_rate"), "48000")
+        self.assertEqual(settings.value("audio/channels"), "2")
+        self.assertEqual(settings.value("batch/output_dir"), "E:/exports")
+
+        # Change every control, then load the saved values back.
+        self.window.video_format.setCurrentText("MP4 (H.264)")
+        self.window.faststart_check.setChecked(True)
+        self.window.strip_metadata_check.setChecked(False)
+        self.window.loudnorm_check.setChecked(False)
+        self.window.copy_video_check.setChecked(False)
+        self.window.hw_decode_check.setChecked(False)
+        self.window.video_audio_codec.setCurrentText("aac")
+        self.window.video_audio_bitrate.setCurrentText("192k")
+        self.window.audio_sample_rate.setCurrentIndex(0)
+        self.window.audio_channels.setCurrentIndex(0)
+        self.window.audio_loudnorm_check.setChecked(False)
+        self.window.output_dir_edit.clear()
+        self.window._load_settings()
+
+        self.assertEqual(self.window.video_format.currentText(), "MP4 (AV1)")
+        self.assertFalse(self.window.faststart_check.isChecked())
+        self.assertTrue(self.window.strip_metadata_check.isChecked())
+        self.assertTrue(self.window.loudnorm_check.isChecked())
+        self.assertTrue(self.window.copy_video_check.isChecked())
+        self.assertTrue(self.window.hw_decode_check.isChecked())
+        self.assertEqual(self.window.video_audio_codec.currentText(), "ac3")
+        self.assertEqual(self.window.video_audio_bitrate.currentText(), "320k")
+        self.assertEqual(self.window.audio_sample_rate.currentData(), "48000")
+        self.assertEqual(self.window.audio_channels.currentData(), "2")
+        self.assertTrue(self.window.audio_loudnorm_check.isChecked())
+        self.assertEqual(self.window.output_dir_edit.text(), "E:/exports")
+
+        # Leave a clean slate for the following tests.
+        self.window.settings.remove("video/format")
+        self.window.settings.remove("batch/output_dir")
 
     # ─── shutdown flow (never actually powers anything off) ──────────────────
     def test_shutdown_is_skipped_unless_opted_in(self) -> None:

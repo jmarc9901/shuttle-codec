@@ -64,7 +64,7 @@ build = [
 ]
 
 [project.scripts]
-shuttle-codec = "src.main:main"
+shuttle-codec = "src.cli:main"
 
 [tool.setuptools]
 packages = ["src"]

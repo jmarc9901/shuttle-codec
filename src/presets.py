@@ -26,6 +26,7 @@ PRESETS: dict[str, PresetDef] = {
         "resolution": "1920x1080 (1080p)",
         "framerate": "30",
         "keep_audio": True,
+        "faststart": True,
     },
     "youtube_4k": {
         "label_key": "preset_youtube_4k",
@@ -36,6 +37,18 @@ PRESETS: dict[str, PresetDef] = {
         "resolution": "3840x2160 (4K)",
         "framerate": "30",
         "keep_audio": True,
+        "faststart": True,
+    },
+    "tiktok": {
+        "label_key": "preset_tiktok",
+        "desc_key": "preset_tiktok_desc",
+        "format": "MP4 (H.264)",
+        "crf": 23,
+        "enc_preset": "medium",
+        "resolution": "Original",
+        "framerate": "30",
+        "keep_audio": True,
+        "faststart": True,
     },
     "whatsapp": {
         "label_key": "preset_whatsapp",
@@ -46,6 +59,7 @@ PRESETS: dict[str, PresetDef] = {
         "resolution": "854x480 (480p)",
         "framerate": "30",
         "keep_audio": True,
+        "faststart": True,
     },
     "telegram": {
         "label_key": "preset_telegram",
@@ -56,6 +70,7 @@ PRESETS: dict[str, PresetDef] = {
         "resolution": "1280x720 (720p)",
         "framerate": "30",
         "keep_audio": True,
+        "faststart": True,
     },
     "discord": {
         "label_key": "preset_discord",
@@ -66,6 +81,7 @@ PRESETS: dict[str, PresetDef] = {
         "resolution": "1280x720 (720p)",
         "framerate": "30",
         "keep_audio": True,
+        "faststart": True,
     },
     "twitter_gif": {
         "label_key": "preset_twitter_gif",
@@ -77,6 +93,17 @@ PRESETS: dict[str, PresetDef] = {
         "framerate": "15",
         "keep_audio": False,
     },
+    "web_720p": {
+        "label_key": "preset_web_720p",
+        "desc_key": "preset_web_720p_desc",
+        "format": "MP4 (H.264)",
+        "crf": 26,
+        "enc_preset": "fast",
+        "resolution": "1280x720 (720p)",
+        "framerate": "30",
+        "keep_audio": True,
+        "faststart": True,
+    },
     "high_quality": {
         "label_key": "preset_high_quality",
         "desc_key": "preset_high_quality_desc",
@@ -86,6 +113,7 @@ PRESETS: dict[str, PresetDef] = {
         "resolution": "Original",
         "framerate": "Original",
         "keep_audio": True,
+        "faststart": True,
     },
     "small_size": {
         "label_key": "preset_small_size",
@@ -96,16 +124,19 @@ PRESETS: dict[str, PresetDef] = {
         "resolution": "640x360 (360p)",
         "framerate": "24",
         "keep_audio": True,
+        "faststart": True,
     },
 }
 
 PRESET_ORDER: list[str] = [
     "youtube_1080p",
     "youtube_4k",
+    "tiktok",
     "whatsapp",
     "telegram",
     "discord",
     "twitter_gif",
+    "web_720p",
     "high_quality",
     "small_size",
 ]

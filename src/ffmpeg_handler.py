@@ -5,6 +5,7 @@ import re
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +22,7 @@ DEFAULT_AUDIO_CODEC = "aac"
 # "Could not write header", so WebM always re-encodes audio to Opus.
 CONTAINER_AUDIO_CODEC: dict[str, str] = {
     "WebM (VP9)": "libopus",
+    "WebM (AV1)": "libopus",
 }
 
 # Audio codecs each container accepts as-is for a stream-copy. Copying anything
@@ -30,8 +32,14 @@ CONTAINER_AUDIO_CODEC: dict[str, str] = {
 COPY_SAFE_AUDIO_CODECS: dict[str, frozenset[str]] = {
     "MP4 (H.264)": frozenset({"aac", "mp3", "ac3", "eac3", "alac"}),
     "MP4 (H.265)": frozenset({"aac", "mp3", "ac3", "eac3", "alac"}),
+    "MP4 (AV1)": frozenset({"aac", "mp3", "ac3", "eac3", "alac", "opus"}),
     "MOV": frozenset({"aac", "mp3", "ac3", "eac3", "alac", "pcm_s16le", "pcm_s24le"}),
+    "MOV (ProRes)": frozenset({"aac", "mp3", "ac3", "eac3", "alac", "pcm_s16le", "pcm_s24le"}),
     "MKV (H.264)": frozenset({
+        "aac", "mp3", "ac3", "eac3", "alac", "flac", "opus", "vorbis",
+        "pcm_s16le", "pcm_s24le", "dts", "truehd",
+    }),
+    "MKV (H.265)": frozenset({
         "aac", "mp3", "ac3", "eac3", "alac", "flac", "opus", "vorbis",
         "pcm_s16le", "pcm_s24le", "dts", "truehd",
     }),
@@ -47,10 +55,13 @@ DEFAULT_COPY_SAFE_AUDIO_CODECS: frozenset[str] = COPY_SAFE_AUDIO_CODECS["MP4 (H.
 SOFTWARE_ALTERNATIVES: dict[str, str] = {
     "h264_nvenc": "libx264",
     "hevc_nvenc": "libx265",
+    "av1_nvenc": "libsvtav1",
     "h264_amf": "libx264",
     "hevc_amf": "libx265",
+    "av1_amf": "libsvtav1",
     "h264_qsv": "libx264",
     "hevc_qsv": "libx265",
+    "av1_qsv": "libsvtav1",
     "h264_videotoolbox": "libx264",
     "hevc_videotoolbox": "libx265",
 }
@@ -61,11 +72,128 @@ QUALITY_OPTION_ALIASES: frozenset[str] = frozenset({"-cq", "-global_quality", "-
 DROPPED_OPTIONS_WITH_VALUE: frozenset[str] = frozenset({"-qp_p", "-qp_b", "-rc", "-quality"})
 
 # Default CRF per software encoder, used when the fallback has no quality flag.
-DEFAULT_CRF_BY_CODEC: dict[str, int] = {"libx264": 23, "libx265": 28}
+DEFAULT_CRF_BY_CODEC: dict[str, int] = {"libx264": 23, "libx265": 28, "libsvtav1": 35}
 
-# Rough bits-per-pixel values for the output-size estimate (x264/x265/VP9 at
-# CRF 23, 30 fps). Only ever shown with a "≈" prefix: it is a rule of thumb.
-BASE_BPP: dict[str, float] = {"libx264": 0.07, "libx265": 0.045, "libvpx-vp9": 0.05}
+# Rough bits-per-pixel values for the output-size estimate (x264/x265/VP9/AV1
+# at CRF 23-ish, 30 fps; ProRes is an intra codec and much larger). Only ever
+# shown with a "≈" prefix: it is a rule of thumb.
+BASE_BPP: dict[str, float] = {
+    "libx264": 0.07,
+    "libx265": 0.045,
+    "libvpx-vp9": 0.05,
+    "libsvtav1": 0.035,
+    "prores_ks": 0.35,
+}
+
+# SVT-AV1 has numerical presets (0 = slowest/best, 13 = fastest). Translate
+# the same UI preset names used by x264/x265 into them.
+AV1_PRESET: dict[str, int] = {
+    "ultrafast": 13,
+    "superfast": 12,
+    "veryfast": 11,
+    "faster": 10,
+    "fast": 9,
+    "medium": 8,
+    "slow": 6,
+    "slower": 4,
+    "veryslow": 2,
+}
+
+# EBU R128 loudness normalization filter used by the "Normalize volume" option.
+LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
+
+# Containers that understand the MP4 movie-atom relocation flag (`+faststart`).
+FASTSTART_EXTENSIONS: frozenset[str] = frozenset({".mp4", ".m4v", ".mov", ".m4a"})
+
+# ─── Progress parsing (FFmpeg `-progress pipe:1`) ─────────────────────────────
+# FFmpeg writes `key=value` blocks to stdout when told to; compared to scraping
+# stderr's carriage-return stats this is locale-proof and machine-readable.
+_PROGRESS_CLOCK = re.compile(r"^(\d+):(\d+):(\d+(?:\.\d+)?)$")
+_STDERR_TIME = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
+_STDERR_DURATION = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
+
+
+def inject_progress_args(cmd: list[str]) -> list[str]:
+    """Return `cmd` with machine-readable progress enabled, keeping the output last."""
+    if len(cmd) < 2 or "-progress" in cmd:
+        return list(cmd)
+    return [*cmd[:-1], "-progress", "pipe:1", "-nostats", cmd[-1]]
+
+
+def parse_progress_line(line: str) -> tuple[str, str] | None:
+    """Split one `key=value` line from FFmpeg's progress stream."""
+    stripped = line.strip()
+    if "=" not in stripped:
+        return None
+    key, _, value = stripped.partition("=")
+    key = key.strip()
+    if not key:
+        return None
+    return key, value.strip()
+
+
+def progress_seconds(fields: dict[str, str]) -> float | None:
+    """Convert the time fields of one `-progress` block into seconds."""
+    for key in ("out_time_us", "out_time_ms"):
+        raw = fields.get(key)
+        if raw and raw != "N/A":
+            with contextlib.suppress(ValueError):
+                return max(0.0, float(raw) / 1_000_000.0)
+    raw = fields.get("out_time")
+    if raw and raw != "N/A":
+        match = _PROGRESS_CLOCK.match(raw)
+        if match:
+            hours, minutes, seconds = match.groups()
+            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    return None
+
+
+def _duration_from_command(cmd: list[str]) -> float | None:
+    """Output duration when the command uses `-t` (trimmed jobs)."""
+    for index, arg in enumerate(cmd[:-1]):
+        if arg == "-t":
+            with contextlib.suppress(TypeError, ValueError):
+                value = float(cmd[index + 1])
+                if value > 0:
+                    return value
+    return None
+
+
+class _ProgressState:
+    """Turns reported timestamps into monotonic percentages and throttled ETAs."""
+
+    def __init__(self, start_time: float, duration: float | None = None) -> None:
+        self.start_time = start_time
+        self.duration = duration
+        self.last_pct = -1
+        self.last_eta_at = 0.0
+
+    def set_duration(self, duration: float | None) -> None:
+        if duration and duration > 0 and self.duration is None:
+            self.duration = duration
+
+    def percent(self, current: float) -> int | None:
+        if current <= 0 or not self.duration or self.duration <= 0:
+            return None
+        pct = max(0, min(99, int(current / self.duration * 100)))
+        if pct <= self.last_pct:
+            return None
+        self.last_pct = pct
+        return pct
+
+    def eta(self, current: float, now: float, speed: float | None = None) -> tuple[str, str] | None:
+        if current <= 0 or not self.duration or self.duration <= 0:
+            return None
+        if now - self.last_eta_at < 1.0:
+            return None
+        elapsed = max(0.001, now - self.start_time)
+        if speed is None or speed <= 0:
+            speed = current / elapsed
+        if speed <= 0:
+            return None
+        remaining = max(0.0, (self.duration - current) / speed)
+        self.last_eta_at = now
+        return f"{int(remaining // 60)}m {int(remaining % 60):02d}s", f"{speed:.1f}x"
 
 # libvpx-vp9 has no `-preset` option; the UI encoder preset is translated
 # into `-cpu-used` (0 = slowest/best, 8 = fastest).
@@ -90,6 +218,9 @@ class FFmpegHandler:
         self._cancelled: bool = False
         self._hw_cache: str | None = None
         self._encoders_cache: str | None = None
+        # Last few lines FFmpeg wrote to stderr: shown to the user/CLI on failure
+        # instead of a generic "conversion failed".
+        self.last_error: str = ""
         # Last ffprobe result, keyed by (path, mtime, size), so loading a file
         # only spawns ffprobe once instead of once per query helper.
         self._info_cache: tuple[tuple[str, int, int], dict[str, Any]] | None = None
@@ -274,6 +405,22 @@ class FFmpegHandler:
             "default_crf": 23,
             "gif_mode": False,
         },
+        "MKV (H.265)": {
+            "video_codec": "libx265",
+            "extension": ".mkv",
+            "presets": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
+            "quality_range": (0, 51),
+            "default_crf": 28,
+            "gif_mode": False,
+        },
+        "MP4 (AV1)": {
+            "video_codec": "libsvtav1",
+            "extension": ".mp4",
+            "presets": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
+            "quality_range": (0, 63),
+            "default_crf": 35,
+            "gif_mode": False,
+        },
         "WebM (VP9)": {
             "video_codec": "libvpx-vp9",
             "extension": ".webm",
@@ -282,10 +429,26 @@ class FFmpegHandler:
             "default_crf": 31,
             "gif_mode": False,
         },
+        "WebM (AV1)": {
+            "video_codec": "libsvtav1",
+            "extension": ".webm",
+            "presets": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
+            "quality_range": (0, 63),
+            "default_crf": 35,
+            "gif_mode": False,
+        },
         "MOV": {
             "video_codec": "libx264",
             "extension": ".mov",
             "presets": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
+            "quality_range": (0, 51),
+            "default_crf": 23,
+            "gif_mode": False,
+        },
+        "MOV (ProRes)": {
+            "video_codec": "prores_ks",
+            "extension": ".mov",
+            "presets": [],
             "quality_range": (0, 51),
             "default_crf": 23,
             "gif_mode": False,
@@ -308,6 +471,10 @@ class FFmpegHandler:
         "OGG (Vorbis)": {"audio_codec": "libvorbis", "extension": ".ogg", "bitrates": ["128k", "192k", "256k", "320k"]},
         "M4A": {"audio_codec": "aac", "extension": ".m4a", "bitrates": ["128k", "192k", "256k", "320k"]},
         "WMA": {"audio_codec": "wmav2", "extension": ".wma", "bitrates": ["128k", "192k", "256k", "320k"]},
+        "Opus": {"audio_codec": "libopus", "extension": ".opus", "bitrates": ["96k", "128k", "192k", "256k"]},
+        "ALAC": {"audio_codec": "alac", "extension": ".m4a", "bitrates": ["auto"]},
+        "AIFF": {"audio_codec": "pcm_s16be", "extension": ".aiff", "bitrates": ["1411k"]},
+        "AC3": {"audio_codec": "ac3", "extension": ".ac3", "bitrates": ["192k", "256k", "384k", "640k"]},
     }
 
     # Still images produced by the "image" mode: either an image-to-image
@@ -484,12 +651,16 @@ class FFmpegHandler:
         fmt = self.VIDEO_FORMATS.get(str(settings.get("format", "")))
         if not fmt or fmt.get("gif_mode"):
             return None
+        if settings.get("copy_video"):
+            # Stream-copied video keeps the source size (plus/minus container overhead).
+            size = summary.get("size_mb")
+            return float(size) if size else None
         bpp = BASE_BPP.get(fmt["video_codec"])
         if bpp is None:
             return None
 
         crf = settings.get("crf")
-        if crf is not None:
+        if crf is not None and fmt["video_codec"] != "prores_ks":
             with contextlib.suppress(TypeError, ValueError):
                 bpp *= 2 ** ((23.0 - float(crf)) / 6.0)
 
@@ -524,7 +695,11 @@ class FFmpegHandler:
         if not fmt:
             return None
         codec = fmt["video_codec"]
-        prefix = "h264" if codec == "libx264" else "hevc" if codec == "libx265" else None
+        prefix = {
+            "libx264": "h264",
+            "libx265": "hevc",
+            "libsvtav1": "av1",
+        }.get(codec)
         if prefix is None:
             return None
         self._load_encoders_cache()
@@ -557,6 +732,12 @@ class FFmpegHandler:
         hw_encoder = self._get_hw_encoder(settings["format"]) if settings.get("hw_accel") else None
         crf = settings.get("crf")
 
+        if settings.get("copy_video"):
+            # Stream-copy the video track untouched: fast remux, no quality loss.
+            # Incompatible container/codec pairs are FFmpeg's call to reject.
+            cmd.extend(["-c:v", "copy"])
+            return
+
         if target_kbps > 0:
             # The output size is the goal, so the quality knob does not apply.
             cmd.extend(["-c:v", hw_encoder or fmt["video_codec"]])
@@ -586,6 +767,11 @@ class FFmpegHandler:
 
         codec = fmt["video_codec"]
         cmd.extend(["-c:v", codec])
+        if codec == "prores_ks":
+            # Apple ProRes 422 HQ: an intra-frame mastering codec that does not
+            # take CRF. `-vendor apl0` writes the FourCC QuickTime expects.
+            cmd.extend(["-profile:v", "3", "-vendor", "apl0", "-pix_fmt", "yuv422p10le"])
+            return
         if crf is not None:
             cmd.extend(["-crf", str(crf)])
         if codec == "libvpx-vp9":
@@ -593,6 +779,10 @@ class FFmpegHandler:
             # libvpx has no `-preset`, so map it to `-cpu-used`.
             cmd.extend(["-b:v", "0"])
             cmd.extend(self._vp9_preset_args(str(settings.get("preset", ""))))
+        elif codec == "libsvtav1":
+            # SVT-AV1 uses numeric presets and takes CRF directly.
+            av1_preset = AV1_PRESET.get(str(settings.get("preset", "")), 8)
+            cmd.extend(["-preset", str(av1_preset)])
         elif settings.get("preset"):
             cmd.extend(["-preset", settings["preset"]])
 
@@ -633,6 +823,8 @@ class FFmpegHandler:
             cmd.extend(["-vf", f"scale={settings['resolution']}:flags=lanczos"])
         cmd.extend(["-frames:v", "1", "-an", "-c:v", fmt["image_codec"]])
         cmd.extend(self._image_quality_args(fmt, settings.get("quality", 92)))
+        if settings.get("strip_metadata"):
+            cmd.extend(["-map_metadata", "-1"])
         cmd.extend(["-y", output_file])
         return cmd
 
@@ -656,7 +848,12 @@ class FFmpegHandler:
                 resolved_input, output_file, settings, frame_time=trim_start
             )
 
-        cmd: list[str] = [self.ffmpeg_path, "-i", resolved_input]
+        cmd: list[str] = [self.ffmpeg_path]
+        if settings.get("hw_decode"):
+            # Decode on the GPU when possible; FFmpeg falls back to software
+            # transparently for codecs the driver cannot decode.
+            cmd.extend(["-hwaccel", "auto"])
+        cmd.extend(["-i", resolved_input])
 
         if trim_start is not None and trim_duration is not None:
             cmd.extend(["-ss", str(trim_start)])
@@ -704,12 +901,15 @@ class FFmpegHandler:
                 if settings.get("keep_audio", True):
                     container_audio = CONTAINER_AUDIO_CODEC.get(settings["format"], DEFAULT_AUDIO_CODEC)
                     wants_copy = bool(settings.get("copy_audio", False))
+                    wants_loudnorm = bool(settings.get("loudnorm", False))
                     # Stream-copy is only safe into containers that accept the
                     # source codec (i.e. the AAC-based ones) and only when the
                     # source codec itself is supported by the target container;
-                    # WebM always re-encodes.
+                    # WebM always re-encodes. Loudness normalization needs a
+                    # filter, so it also forces a re-encode.
                     if (
                         wants_copy
+                        and not wants_loudnorm
                         and container_audio == DEFAULT_AUDIO_CODEC
                         and self.can_copy_audio(resolved_input, settings["format"])
                     ):
@@ -727,6 +927,12 @@ class FFmpegHandler:
                         abitrate = settings.get("audio_bitrate", "192k")
                         if abitrate and abitrate != "auto":
                             cmd.extend(["-b:a", abitrate])
+                        if settings.get("sample_rate"):
+                            cmd.extend(["-ar", str(settings["sample_rate"])])
+                        if settings.get("channels"):
+                            cmd.extend(["-ac", str(settings["channels"])])
+                        if wants_loudnorm:
+                            cmd.extend(["-af", LOUDNORM_FILTER])
                 else:
                     cmd.extend(["-an"])
 
@@ -741,12 +947,32 @@ class FFmpegHandler:
                 cmd.extend(["-ar", str(settings["sample_rate"])])
             if settings.get("channels"):
                 cmd.extend(["-ac", str(settings["channels"])])
+            if settings.get("loudnorm"):
+                cmd.extend(["-af", LOUDNORM_FILTER])
 
         elif mode == "extract_audio":
             acodec = settings.get("audio_codec", "libmp3lame")
             cmd.extend(["-vn", "-c:a", acodec])
             if settings.get("bitrate") and settings["bitrate"] != "auto":
                 cmd.extend(["-b:a", settings["bitrate"]])
+            if settings.get("sample_rate"):
+                cmd.extend(["-ar", str(settings["sample_rate"])])
+            if settings.get("channels"):
+                cmd.extend(["-ac", str(settings["channels"])])
+            if settings.get("loudnorm"):
+                cmd.extend(["-af", LOUDNORM_FILTER])
+
+        if settings.get("strip_metadata"):
+            # Privacy / clean output: drop container tags and chapter metadata.
+            cmd.extend(["-map_metadata", "-1"])
+        if (
+            settings.get("faststart")
+            and mode == "video"
+            and os.path.splitext(output_file)[1].lower() in FASTSTART_EXTENSIONS
+        ):
+            # Relocate the MP4/MOV index to the start of the file so players
+            # and browsers can start playback before the download finishes.
+            cmd.extend(["-movflags", "+faststart"])
 
         cmd.extend(["-y", output_file])
         return cmd
@@ -758,57 +984,80 @@ class FFmpegHandler:
         eta_callback: EtaCallback | None = None,
     ) -> bool:
         self._cancelled = False
+        self.last_error = ""
+        run_cmd = inject_progress_args(cmd)
         self._process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
+            run_cmd,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             universal_newlines=True,
             encoding="utf-8",
             errors="replace",
         )
 
-        duration: float | None = None
-        start_time = time.time()
+        state = _ProgressState(time.time(), _duration_from_command(cmd))
+        tail: deque[str] = deque(maxlen=12)
 
-        time_pattern = re.compile(r"time=(\d+):(\d+):(\d+\.\d+)")
-        duration_pattern = re.compile(r"Duration: (\d+):(\d+):(\d+\.\d+)")
+        def report(current: float, speed: float | None = None) -> None:
+            pct = state.percent(current)
+            if pct is not None and progress_callback:
+                progress_callback(pct, "")
+            update = state.eta(current, time.time(), speed)
+            if update is not None and eta_callback:
+                eta_callback(update[0], update[1])
+
+        def read_stdout() -> None:
+            """Consume the `-progress` stream: key=value blocks, one per update."""
+            proc = self._process
+            if proc is None or proc.stdout is None:
+                return
+            block: dict[str, str] = {}
+            for raw_line in proc.stdout:
+                parsed = parse_progress_line(raw_line)
+                if parsed is None:
+                    continue
+                key, value = parsed
+                block[key] = value
+                if key != "progress":
+                    continue
+                current = progress_seconds(block)
+                if current is not None:
+                    raw_speed = block.get("speed", "")
+                    speed: float | None = None
+                    if raw_speed.endswith("x"):
+                        with contextlib.suppress(ValueError):
+                            speed = float(raw_speed[:-1])
+                    report(current, speed)
+                block = {}
 
         def read_stderr() -> None:
-            nonlocal duration
+            """Drain stderr (duration + errors) and keep parsing `time=` as a fallback."""
             proc = self._process
             if proc is None or proc.stderr is None:
                 return
             for line in proc.stderr:
-                if duration is None:
-                    dur_match = duration_pattern.search(line)
+                if line.strip():
+                    tail.append(line.strip())
+                if state.duration is None:
+                    dur_match = _STDERR_DURATION.search(line)
                     if dur_match:
                         h, m, s = dur_match.groups()
-                        duration = int(h) * 3600 + int(m) * 60 + float(s)
-
-                time_match = time_pattern.search(line)
-                if time_match and duration and duration > 0:
+                        state.set_duration(int(h) * 3600 + int(m) * 60 + float(s))
+                time_match = _STDERR_TIME.search(line)
+                if time_match:
                     h, m, s = time_match.groups()
-                    current = int(h) * 3600 + int(m) * 60 + float(s)
-                    now = time.time()
+                    report(int(h) * 3600 + int(m) * 60 + float(s))
 
-                    progress = int((current / duration) * 100)
-                    if progress_callback:
-                        progress_callback(min(progress, 100), "")
-
-                    elapsed = now - start_time
-                    if current > 0 and elapsed > 2:
-                        speed = current / elapsed
-                        remaining = (duration - current) / speed if speed > 0 else 0
-                        eta_str = f"{int(remaining // 60)}m {int(remaining % 60):02d}s"
-                        speed_str = f"{speed:.1f}x"
-                        if eta_callback:
-                            eta_callback(eta_str, speed_str)
-
-        reader = threading.Thread(target=read_stderr, daemon=True)
-        reader.start()
-        reader.join()
+        stdout_reader = threading.Thread(target=read_stdout, daemon=True)
+        stderr_reader = threading.Thread(target=read_stderr, daemon=True)
+        stdout_reader.start()
+        stderr_reader.start()
+        stdout_reader.join()
+        stderr_reader.join()
 
         self._process.wait()
+        if tail:
+            self.last_error = "\n".join(tail)
         # Only report 100% on real success; on failure the UI keeps the
         # last valid progress so the bar never lies about completion.
         if self._process.returncode == 0 and progress_callback:
@@ -860,11 +1109,27 @@ class FFmpegHandler:
         width, height = self.get_resolution(file_path)
         duration: float | None = None
         bitrate: str | None = None
+        audio_sample_rate: int | None = None
+        audio_channels: int | None = None
+        fps: float | None = None
         if info and "format" in info:
             duration_str = info["format"].get("duration")
             if duration_str:
                 duration = float(duration_str)
             bitrate = info["format"].get("bit_rate")
+        for stream in info.get("streams", []):
+            if stream.get("codec_type") == "audio" and audio_sample_rate is None:
+                audio_sample_rate = stream.get("sample_rate")
+                channels = stream.get("channels")
+                if channels:
+                    audio_channels = channels
+            elif stream.get("codec_type") == "video" and fps is None:
+                rate = str(stream.get("avg_frame_rate") or stream.get("r_frame_rate") or "")
+                if "/" in rate:
+                    with contextlib.suppress(ValueError, ZeroDivisionError):
+                        num, den = rate.split("/", 1)
+                        if float(den) > 0:
+                            fps = float(num) / float(den)
         size_mb = os.path.getsize(file_path) / 1024 / 1024
         return {
             "filename": os.path.basename(file_path),
@@ -876,4 +1141,39 @@ class FFmpegHandler:
             "duration": duration,
             "duration_str": self.get_duration_string(duration) if duration else "00:00:00",
             "bitrate": int(bitrate) // 1000 if bitrate else None,
+            "fps": fps,
+            "audio_sample_rate": int(audio_sample_rate) if audio_sample_rate else None,
+            "audio_channels": int(audio_channels) if audio_channels else None,
         }
+
+    def extract_thumbnail_png(
+        self, file_path: str, timestamp: float | None = None, width: int = 160
+    ) -> bytes | None:
+        """Return a small PNG thumbnail of a video/still image, or None.
+
+        Used by the GUI as a visual confirmation of the loaded file. Requests
+        a frame a little into the clip (avoiding black intro frames) and reads
+        it straight from a pipe: no temporary files are written or cleaned up.
+        """
+        resolved = self._resolve_path(file_path)
+        if not resolved:
+            return None
+        if timestamp is None:
+            summary = self.get_file_summary(resolved) or {}
+            duration = summary.get("duration")
+            timestamp = min(1.0, float(duration) / 2) if duration and float(duration) > 0 else 0.0
+        cmd = [
+            self.ffmpeg_path, "-hide_banner", "-loglevel", "error",
+            "-ss", f"{max(0.0, float(timestamp)):.3f}",
+            "-i", resolved,
+            "-frames:v", "1", "-an",
+            "-vf", f"scale={max(16, int(width))}:-2:flags=lanczos",
+            "-f", "image2pipe", "-vcodec", "png", "pipe:1",
+        ]
+        try:
+            result = subprocess.run(cmd, capture_output=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode != 0 or not result.stdout:
+            return None
+        return bytes(result.stdout)

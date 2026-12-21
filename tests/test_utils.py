@@ -18,6 +18,7 @@ from src.utils import (
     safe_int,
     seconds_to_qtime_components,
     shutdown_command,
+    unique_output_path,
 )
 
 
@@ -138,6 +139,40 @@ class TestFilterExistingFiles(unittest.TestCase):
 
     def test_empty_input(self):
         self.assertEqual(filter_existing_files([]), [])
+
+
+class TestUniqueOutputPath(unittest.TestCase):
+    def test_free_path_is_returned_unchanged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = os.path.join(folder, "video.mp4")
+            self.assertEqual(unique_output_path(target), target)
+
+    def test_existing_files_are_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = os.path.join(folder, "video.mp4")
+            for name in ("video.mp4", "video_1.mp4", "video_2.mp4"):
+                open(os.path.join(folder, name), "w").close()
+            self.assertEqual(unique_output_path(target), os.path.join(folder, "video_3.mp4"))
+
+    def test_reserved_paths_are_skipped_and_recorded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = os.path.join(folder, "clip.mkv")
+            reserved = set()
+            first = unique_output_path(target, reserved)
+            second = unique_output_path(target, reserved)
+            third = unique_output_path(target, reserved)
+            self.assertEqual(first, target)
+            self.assertEqual(second, os.path.join(folder, "clip_1.mkv"))
+            self.assertEqual(third, os.path.join(folder, "clip_2.mkv"))
+            self.assertEqual(reserved, {first, second, third})
+
+    def test_extension_is_preserved_with_dots_in_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = os.path.join(folder, "my.home.video.webm")
+            open(target, "w").close()
+            self.assertEqual(
+                unique_output_path(target), os.path.join(folder, "my.home.video_1.webm")
+            )
 
 
 class TestShutdownCommand(unittest.TestCase):

@@ -82,6 +82,9 @@ class ConversionThread(QThread):
             self.log.emit(tr("log_conversion_done", format_seconds(elapsed)))
         else:
             self.log.emit(tr("log_conversion_error"))
+            error = (getattr(self.ffmpeg, "last_error", "") or "").strip()
+            for line in error.splitlines()[-4:]:
+                self.log.emit(f"    {line}")
         self.conversion_done.emit(success, self.description, self.output_path)
 
     def _remove_partial_output(self) -> None:

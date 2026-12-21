@@ -136,3 +136,27 @@ def safe_int(value: str | None, default: int | None = None) -> int | None:
         return int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
+
+
+def unique_output_path(path: str, reserved: set[str] | None = None) -> str:
+    """Avoid silently overwriting an existing file: name_1.ext, name_2.ext, ...
+
+    `reserved` holds paths already planned in the current run, so a batch with
+    two same-named inputs (from different folders) never targets the same file.
+    """
+    def taken(candidate: str) -> bool:
+        return os.path.exists(candidate) or (reserved is not None and candidate in reserved)
+
+    if not taken(path):
+        if reserved is not None:
+            reserved.add(path)
+        return path
+    stem, ext = os.path.splitext(path)
+    counter = 1
+    while True:
+        candidate = f"{stem}_{counter}{ext}"
+        if not taken(candidate):
+            if reserved is not None:
+                reserved.add(candidate)
+            return candidate
+        counter += 1
